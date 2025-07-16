@@ -1,0 +1,5 @@
+   # Option A – delete the file completely
+   rm /data/whatsapp_conversations.json
+
+   # Option B – keep the file but empty its contents
+   : > /data/whatsapp_conversations.json
