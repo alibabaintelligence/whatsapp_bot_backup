@@ -1,9 +1,9 @@
 {
   "restaurants": {
-    "569247016266969": {
+    "635198926354583": {
       "id": "rocket_pizza",
       "name": "Rocket Pizza Co",
-      "phone_number_id": "569247016266969",
+      "phone_number_id": "635198926354583",
       "pide_directo_store_id": "38981f83-853c-4193-a3c2-97f05582e0ad",
       "menu_file": "rocket_pizza_menu.json",
       "supported_order_types": ["delivery"],

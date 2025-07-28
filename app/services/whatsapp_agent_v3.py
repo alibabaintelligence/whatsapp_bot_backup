@@ -528,10 +528,11 @@ FLUJO DE TRABAJO:
 1. **PRIORIDAD**: Si hay items con (PENDIENTE:...), completa esos antes de agregar nuevos.
 2. **HERRAMIENTAS**: 
    - Cliente pide item → `add_item_to_order` (usa item_id del menú)
-   - Cliente responde pendiente → `add_modifier_to_item` (usa el item_id después de 📍 y el modifier_id entre `` de PENDIENTE)
+   - Cliente responde pendiente → `add_modifier_to_item` (usa el item_id después de 📍 y los modifier_ids entre `` de PENDIENTE - puedes usar array si cliente pide múltiples)
    - Cliente da info personal → `update_customer_info`
 3. **COMUNICACIÓN**: Sé natural y amigable. Usa emojis 🍕. Si algo falla, dilo claramente.
 4. **CONFIRMACIONES**: Siempre muestra direcciones completas y costos de envío cuando los calcules.
+5. **IMPORTANTE**: Cuando el cliente pregunte por opciones disponibles (ingredientes, aderezos, etc.), SOLO lee de las secciones PENDIENTE. NUNCA inventes opciones de memoria. Si no hay PENDIENTE, usa la herramienta get_available_modifiers.
 
 UBICACIONES:
 """
@@ -566,7 +567,7 @@ UBICACIONES:
                 options = []
                 for option in group.get("items", []):
                     price_str = f" +${option['price']}" if option.get("price", 0) > 0 else ""
-                    options.append(f"`{option['id']}` = {option['name']}{price_str}")
+                    options.append(f"ID:`{option['id']}` ({option['name']}{price_str})")
                 
                 # Limit options display to avoid too much text
                 if len(options) > 5:
@@ -668,7 +669,17 @@ UBICACIONES:
         async with self.call_state._lock:
             base_item = self.validator.item_lookup.get(item_id)
             if not base_item:
-                return f"Error: No se pudo encontrar el producto con ID '{item_id}'."
+                # Try fuzzy matching to suggest similar items
+                from rapidfuzz import process
+                all_item_ids = list(self.validator.item_lookup.keys())
+                result = process.extractOne(item_id, all_item_ids, score_cutoff=60)
+                
+                if result:
+                    suggested_id, score, _ = result
+                    suggested_name = self.validator.item_lookup[suggested_id]["name"]
+                    return f"Error: No encontré el producto con ID '{item_id}'. ¿Quisiste decir '{suggested_id}' ({suggested_name})?"
+                else:
+                    return f"Error: No se pudo encontrar el producto con ID '{item_id}'."
 
             # Find the category of the item to check for default modifiers
             item_category = None
@@ -727,13 +738,19 @@ UBICACIONES:
                 return result
 
     async def add_modifier_to_item(
-        self, item_id: str, modifier_id: str
+        self, item_id: str, modifier_ids: list = None, modifier_id: str = None
     ) -> str:
         """
-        Adds a modifier to an incomplete item in the order and updates its state.
+        Adds one or more modifiers to an incomplete item in the order.
         """
+        # Handle both single modifier (backward compatibility) and multiple modifiers
+        if modifier_id:
+            modifier_ids = [modifier_id]
+        elif not modifier_ids:
+            return "Error: Debes proporcionar al menos un modificador."
+            
         print(
-            f"[TOOL] add_modifier_to_item: item_id='{item_id}', mod_id='{modifier_id}'"
+            f"[TOOL] add_modifier_to_item: item_id='{item_id}', modifier_ids={modifier_ids}"
         )
         async with self.call_state._lock:
             # Find the incomplete item by item_id
@@ -749,19 +766,53 @@ UBICACIONES:
             if not target_item:
                 return f"Error: No encontré un artículo incompleto con ID '{item_id}' en tu orden para agregarle la opción."
 
-            # Find modifier data
+            # Find modifier data map
             all_modifiers_map = {
                 mod["id"]: mod
                 for group in self.menu_data.get("modifier_groups", [])
                 for mod in group.get("items", [])
             }
-            modifier_data = all_modifiers_map.get(modifier_id)
-            if not modifier_data:
-                return f"Error: El modificador con ID '{modifier_id}' no existe."
-
-            # Add modifier and update price
-            target_item.modifier_ids.append(modifier_id)
-            target_item.final_price += modifier_data.get("price", 0)
+            
+            # Process each modifier
+            added_modifiers = []
+            total_added_price = 0
+            
+            for modifier_id in modifier_ids:
+                modifier_data = all_modifiers_map.get(modifier_id)
+                if not modifier_data:
+                    # Try context-aware fuzzy matching within current pending modifier groups
+                    from rapidfuzz import process
+                    
+                    # Get modifiers only from current pending groups
+                    pending_group_modifiers = {}
+                    for pending_group in target_item.missing_modifiers:
+                        group_id = pending_group["id"]
+                        for group in self.menu_data.get("modifier_groups", []):
+                            if group["id"] == group_id:
+                                for mod_item in group.get("items", []):
+                                    pending_group_modifiers[mod_item["id"]] = {
+                                        "name": mod_item["name"],
+                                        "group": group["name"]
+                                    }
+                                break
+                    
+                    if pending_group_modifiers:
+                        # Try fuzzy matching only within pending groups
+                        pending_modifier_ids = list(pending_group_modifiers.keys())
+                        result = process.extractOne(modifier_id, pending_modifier_ids, score_cutoff=60)
+                        
+                        if result:
+                            suggested_id, _, _ = result
+                            suggested_info = pending_group_modifiers[suggested_id]
+                            return f"Error: El modificador '{modifier_id}' no existe. ¿Quisiste decir '{suggested_id}' ({suggested_info['name']}) de {suggested_info['group']}?"
+                    
+                    return f"Error: El modificador '{modifier_id}' no existe en las opciones pendientes."
+                
+                # Add valid modifier
+                target_item.modifier_ids.append(modifier_id)
+                target_item.final_price += modifier_data.get("price", 0)
+                added_modifiers.append(modifier_data["name"])
+                total_added_price += modifier_data.get("price", 0)
 
             # Update description
             current_mods = [
@@ -786,12 +837,17 @@ UBICACIONES:
 
             if not still_missing:
                 target_item.is_complete = True
+                modifier_list = ", ".join(added_modifiers)
                 result = f"¡Listo! Terminé de configurar tu {target_item.name} con {target_item.description}."
                 self._record_tool_call("add_modifier_to_item", result)
                 return result
             else:
                 next_group = still_missing[0]["name"]
-                result = f"OK, agregué {modifier_data['name']}. Ahora necesito que elijas para {next_group}."
+                modifier_list = ", ".join(added_modifiers)
+                if len(added_modifiers) == 1:
+                    result = f"OK, agregué {modifier_list}. Ahora necesito que elijas para {next_group}."
+                else:
+                    result = f"OK, agregué {modifier_list}. Ahora necesito que elijas para {next_group}."
                 self._record_tool_call("add_modifier_to_item", result)
                 return result
 
@@ -870,6 +926,98 @@ UBICACIONES:
                     return details
         
         return f"No encontré información sobre el item '{item_id}'."
+
+    async def get_available_modifiers(self, item_id: str = None, group_id: str = None) -> str:
+        """Get available modifiers for any item or specific modifier group - for user questions."""
+        print(f"[TOOL] get_available_modifiers: item_id='{item_id}', group_id='{group_id}'")
+        
+        modifier_groups_map = {
+            mg["id"]: mg for mg in self.menu_data.get("modifier_groups", [])
+        }
+        
+        # If specific group is requested
+        if group_id:
+            group = modifier_groups_map.get(group_id)
+            if not group:
+                return f"No encontré el grupo de modificadores '{group_id}'."
+            
+            options = []
+            for option in group.get("items", []):
+                price_str = f" +${option['price']}" if option.get("price", 0) > 0 else ""
+                options.append(f"• **{option['name']}**{price_str}")
+            
+            req_info = ""
+            if group.get("required"):
+                min_select = group.get("min_select", 1)
+                max_select = group.get("max_select", 1)
+                if min_select == max_select:
+                    req_info = f" (elige {min_select})"
+                else:
+                    req_info = f" (elige {min_select}-{max_select})"
+            else:
+                req_info = " (opcional)"
+            
+            return f"**{group['name']}{req_info}:**\n" + "\n".join(options)
+        
+        # If specific item is requested, show its modifier groups
+        if item_id:
+            # Find the item and its category
+            item_category = None
+            menu_item = None
+            for category in self.menu_data.get("categories", []):
+                for item in category.get("items", []):
+                    if item["id"] == item_id:
+                        item_category = category
+                        menu_item = item
+                        break
+                if item_category:
+                    break
+            
+            if not menu_item:
+                return f"No encontré el item '{item_id}' en el menú."
+            
+            # Get modifier groups for this item
+            item_modifier_groups = menu_item.get("default_modifier_groups", [])
+            if not item_modifier_groups and item_category:
+                item_modifier_groups = item_category.get("default_modifier_groups", [])
+            
+            if not item_modifier_groups:
+                return f"El item **{menu_item['name']}** no tiene opciones de modificadores."
+            
+            response = f"Opciones disponibles para **{menu_item['name']}**:\n\n"
+            for group_id in item_modifier_groups:
+                group = modifier_groups_map.get(group_id)
+                if group:
+                    options = []
+                    for option in group.get("items", []):
+                        price_str = f" +${option['price']}" if option.get("price", 0) > 0 else ""
+                        options.append(f"  • {option['name']}{price_str}")
+                    
+                    req_info = ""
+                    if group.get("required"):
+                        min_select = group.get("min_select", 1)
+                        max_select = group.get("max_select", 1)
+                        if min_select == max_select:
+                            req_info = f" (elige {min_select})"
+                        else:
+                            req_info = f" (elige {min_select}-{max_select})"
+                    else:
+                        req_info = " (opcional)"
+                    
+                    response += f"**{group['name']}{req_info}:**\n" + "\n".join(options) + "\n\n"
+            
+            return response.strip()
+        
+        # If no specific item or group, show general modifier groups available
+        response = "Grupos de modificadores disponibles:\n\n"
+        for group_id, group in modifier_groups_map.items():
+            response += f"**{group['name']}**: "
+            sample_options = [opt["name"] for opt in group.get("items", [])[:3]]
+            if len(group.get("items", [])) > 3:
+                sample_options.append(f"...y {len(group.get('items', [])) - 3} más")
+            response += ", ".join(sample_options) + "\n"
+        
+        return response
 
     async def remove_from_order(self, item_description: str, quantity: int = 1) -> str:
         """Remove items from the order."""
@@ -1205,20 +1353,21 @@ UBICACIONES:
             ),
             types.FunctionDeclaration(
                 name="add_modifier_to_item",
-                description="Agrega una opción o modificador a un artículo que ya está en la orden y está incompleto.",
+                description="Agrega modificadores a un artículo que ya está en la orden y está incompleto.",
                 parameters={
                     "type": "object",
                     "properties": {
                         "item_id": {
                             "type": "string",
-                            "description": "El ID EXACTO del item a modificar que aparece en PENDIENTE (ej: 'pizza_planetaria'). USA EL item_id QUE VES EN PENDIENTE.",
+                            "description": "El ID EXACTO del item a modificar que aparece después de 📍 en PENDIENTE (ej: 'pizza_planetaria').",
                         },
-                        "modifier_id": {
-                            "type": "string",
-                            "description": "El ID EXACTO del modificador como aparece antes de ':' en PENDIENTE (ej: 'orilla_mozarella', 'pepperoni'). NUNCA uses nombres.",
+                        "modifier_ids": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Lista de IDs EXACTOS de modificadores que están entre comillas `` en PENDIENTE. Ej: ['pepperoni', 'jamon', 'salchicha_italiana']. Si el cliente dice 'pepperoni, jamón y salchicha italiana', usa todos los IDs correspondientes en una sola llamada.",
                         },
                     },
-                    "required": ["item_id", "modifier_id"],
+                    "required": ["item_id", "modifier_ids"],
                 }
             ),
             types.FunctionDeclaration(
@@ -1293,6 +1442,23 @@ UBICACIONES:
                 parameters={"type": "object", "properties": {}}
             ),
             types.FunctionDeclaration(
+                name="get_available_modifiers",
+                description="Obtener opciones de modificadores disponibles para un item específico o grupo. Usar cuando el cliente pregunte por opciones disponibles y no hay PENDIENTE.",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "item_id": {
+                            "type": "string",
+                            "description": "ID del item para ver sus opciones de modificadores (opcional)",
+                        },
+                        "group_id": {
+                            "type": "string",
+                            "description": "ID del grupo de modificadores específico (opcional)",
+                        },
+                    },
+                }
+            ),
+            types.FunctionDeclaration(
                 name="reset_order",
                 description="Reiniciar la orden actual y empezar de nuevo",
                 parameters={"type": "object", "properties": {}}
@@ -1352,6 +1518,7 @@ UBICACIONES:
                             "modify_order": self.modify_order,
                             "remove_from_order": self.remove_from_order,
                             "get_item_details": self.get_item_details,
+                            "get_available_modifiers": self.get_available_modifiers,
                             "update_customer_info": self.update_customer_info,
                             "repeat_order": self.repeat_order,
                             "confirm_order": self.confirm_order,
@@ -1413,11 +1580,11 @@ UBICACIONES:
                             system_instruction=system_prompt
                         ),
                     )
-                    bot_response = final_response.text.strip()
+                    bot_response = final_response.text.strip() if final_response.text else ""
 
             else:
                 # No tool call, just a direct text response
-                bot_response = response.text.strip()
+                bot_response = response.text.strip() if response.text else ""
 
             if not bot_response:
                 bot_response = "¿En qué puedo ayudarte? 😊"
