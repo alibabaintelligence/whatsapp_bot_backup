@@ -20,14 +20,15 @@ router = APIRouter(prefix="/webhook", tags=["webhook"])
 # WhatsApp configuration
 WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN")
 WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "your_verify_token")
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+# GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 # Initialize restaurant manager
 restaurant_manager = get_restaurant_manager()
 
 # Initialize multi-restaurant conversation manager
 conversation_manager = MultiRestaurantConversationManager(
-    groq_api_key=GROQ_API_KEY or "",
+    google_api_key=GEMINI_API_KEY or "",
     persistence_path="/data/whatsapp_multi_sessions.json"
 )
 

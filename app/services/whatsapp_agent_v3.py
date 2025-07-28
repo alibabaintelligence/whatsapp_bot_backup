@@ -10,11 +10,8 @@ import uuid
 
 from rapidfuzz import process
 
-# import google.generativeai as genai
-# import google.generativeai.types as glm
-
 from google import genai
-from google.genai import types as glm
+from google.genai import types
 
 from app.services.restaurant_manager import (
     get_restaurant_manager,
@@ -79,10 +76,11 @@ class OrderValidator:
     """
 
     def __init__(
-        self, menu_data: Dict[str, Any], validation_model: genai.GenerativeModel
+        self, menu_data: Dict[str, Any], gemini_client: genai.Client, model_name: str
     ):
         self.menu_data = menu_data
-        self.validation_model = validation_model
+        self.gemini_client = gemini_client
+        self.model_name = model_name
         self.item_lookup = {}
         for category in menu_data.get("categories", []):
             for item in category.get("items", []):
@@ -146,11 +144,13 @@ Responde ÚNICAMENTE con el objeto JSON.
             # result_text = response.choices[0].message.content.strip()
             # result_text = result_text.replace("```json", "").replace("```", "").strip()
             # return json.loads(result_text)
-            generation_config = glm.GenerationConfig(
-                response_mime_type="application/json", temperature=0.0
-            )
-            response = await self.validation_model.generate_content_async(
-                prompt, generation_config=generation_config
+            response = await self.gemini_client.aio.models.generate_content(
+                model=self.model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.0
+                )
             )
             # The response text should be a valid JSON string
             result_text = response.text
@@ -369,7 +369,8 @@ class WhatsAppAgent:
         self,
         phone_number_id: str,
         call_state: CallState,
-        gemini_model: genai.GenerativeModel,
+        gemini_client: genai.Client,
+        model_name: str = "models/gemini-2.5-flash-lite",
         # groq_client: AsyncGroq
     ):
         """Initialize the WhatsApp agent with restaurant-specific configuration."""
@@ -377,7 +378,8 @@ class WhatsAppAgent:
         self.call_state = call_state
         self.call_state.phone_number_id = phone_number_id
         # self.groq_client = groq_client+
-        self.gemini_model = gemini_model
+        self.gemini_client = gemini_client
+        self.model_name = model_name
 
         # Get restaurant manager and configuration
         self.restaurant_manager = get_restaurant_manager()
@@ -392,7 +394,7 @@ class WhatsAppAgent:
 
         self.call_state.restaurant_id = self.restaurant_config["id"]
         self.menu_data = self.restaurant_config["menu_data"]
-        self.validator = OrderValidator(self.menu_data, self.gemini_model)
+        self.validator = OrderValidator(self.menu_data, self.gemini_client, self.model_name)
 
         print(f"WhatsApp Agent initialized for {self.restaurant_config['name']}")
 
@@ -1086,17 +1088,7 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
         # Build fresh instructions with current state
         system_prompt = self._build_instructions()
 
-        # # Prepare messages for LLM
-        # messages: Iterable[dict[str, Any]] = [
-        #     {"role": "system", "content": system_prompt},
-        #     {"role": "user", "content": message},
-        # ]
-
-        history = []
-        for msg in self.call_state.conversation_log[:-1]:
-            role = "user" if msg["speaker"] == "user" else "model"
-            history.append({"role": role, "parts": [msg["message"]]})
-
+        # Prepare current user message
         current_user_message = self.call_state.conversation_log[-1]["message"]
 
         tools_definitions: Iterable[dict[str, Any]] = [
@@ -1252,33 +1244,41 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
             # },
         ]
 
+        # Create function declarations for Gemini
         gemini_tools = [
-            glm.Tool(
-                function_declarations=[
-                    glm.FunctionDeclaration(**t) for t in tools_definitions
-                ]
-            )
+            types.FunctionDeclaration(
+                name=t["function"]["name"],
+                description=t["function"]["description"],
+                parameters=t["function"]["parameters"]
+            ) for t in tools_definitions
         ]
 
-        model_with_system_prompt = genai.GenerativeModel(
-            self.gemini_model.model_name,
-            system_instruction=system_prompt,
-        )
-
         try:
-            chat = model_with_system_prompt.start_chat(history=history)
 
             print(
                 f"🧠 LLM REQUEST | Message: '{current_user_message}' | State: {self._serialize_call_state_for_logging()}"
             )
 
-            response = await chat.send_message_async(
-                current_user_message,
-                tools=gemini_tools,
+            # Prepare messages combining system prompt and chat history
+            messages = [{"role": "system", "content": system_prompt}]
+            
+            # Add conversation history
+            for msg in self.call_state.conversation_log[:-1]:
+                role = "user" if msg["speaker"] == "user" else "assistant"
+                messages.append({"role": role, "content": msg["message"]})
+            
+            # Add current message
+            messages.append({"role": "user", "content": current_user_message})
+
+            response = await self.gemini_client.aio.models.generate_content(
+                model=self.model_name,
+                contents=messages,
+                config=types.GenerateContentConfig(tools=gemini_tools),
             )
 
             response_part = response.candidates[0].content.parts[0]
             bot_response = ""
+            direct_response = None
 
             if response_part.function_call:
                 tool_calls = response.candidates[0].content.parts
@@ -1317,8 +1317,8 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
                         break  # Exit tool loop and respond directly
 
                     tool_responses.append(
-                        glm.Part(
-                            function_response=glm.FunctionResponse(
+                        types.Part(
+                            function_response=types.FunctionResponse(
                                 name=function_name,
                                 response={"result": str(tool_result)},
                             )
@@ -1330,7 +1330,21 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
                 elif tool_responses:
                     # Send tool results back to the model to get a natural language response
                     print("📞 LLM REQUEST 2 (POST-TOOL) | Generating summary...")
-                    final_response = await chat.send_message_async(tool_responses)
+                    
+                    # Add tool responses to messages
+                    messages.append({
+                        "role": "assistant",
+                        "content": response.candidates[0].content.parts
+                    })
+                    messages.append({
+                        "role": "user", 
+                        "content": tool_responses
+                    })
+                    
+                    final_response = await self.gemini_client.aio.models.generate_content(
+                        model=self.model_name,
+                        contents=messages,
+                    )
                     bot_response = final_response.text.strip()
 
             else:
@@ -1369,8 +1383,8 @@ class MultiRestaurantConversationManager:
         google_api_key: str,
         persistence_path: str = "/data/whatsapp_multi_sessions.json",
     ):
-        genai.configure(api_key=google_api_key)
-        self.gemini_model = glm.GenerativeModel("models/gemini-2.5-flash-lite")
+        self.client = genai.Client(api_key=google_api_key)
+        self.gemini_model = "models/gemini-2.5-flash-lite"
 
         self.persistence_path = persistence_path
         self.sessions: Dict[str, Dict[str, Any]] = self._load_sessions()
@@ -1497,7 +1511,7 @@ class MultiRestaurantConversationManager:
             print(f"Created new session for {phone_number} at {phone_number_id}")
 
         # Create agent instance
-        agent = WhatsAppAgent(phone_number_id, call_state, self.gemini_model)
+        agent = WhatsAppAgent(phone_number_id, call_state, self.client, self.gemini_model)
         if not call_state.order_type:
             call_state.order_type = "delivery"
 
