@@ -1,105 +1,86 @@
 #!/bin/bash
 set -e
 
-echo "🚀 Starting WhatsApp OrderBot (VAPI Architecture)..."
+echo "🚀 Starting Multi-Restaurant WhatsApp OrderBot..."
 echo "Environment variables:"
 echo "DATABASE_URL: $DATABASE_URL"
 echo "PORT: $PORT"
-echo "OPENAI_API_KEY set: $(if [ -n "$OPENAI_API_KEY" ]; then echo "Yes"; else echo "No"; fi)"
-echo "WHATSAPP_PHONE_NUMBER_ID set: $(if [ -n "$WHATSAPP_PHONE_NUMBER_ID" ]; then echo "Yes"; else echo "No"; fi)"
+echo "USE_WEBHOOK_V3: $USE_WEBHOOK_V3"
+echo "USE_WHATSAPP_AGENT_V2: $USE_WHATSAPP_AGENT_V2"
+echo "GROQ_API_KEY set: $(if [ -n "$GROQ_API_KEY" ]; then echo "Yes"; else echo "No"; fi)"
 echo "WHATSAPP_ACCESS_TOKEN set: $(if [ -n "$WHATSAPP_ACCESS_TOKEN" ]; then echo "Yes"; else echo "No"; fi)"
 echo "WHATSAPP_VERIFY_TOKEN set: $(if [ -n "$WHATSAPP_VERIFY_TOKEN" ]; then echo "Yes"; else echo "No"; fi)"
-echo "GOOGLE_APPLICATION_CREDENTIALS set: $(if [ -n "$GOOGLE_APPLICATION_CREDENTIALS" ]; then echo "Yes (Firebase)"; else echo "No (SQLite fallback)"; fi)"
 
-echo "💬 Starting WhatsApp bot with VAPI-adapted NLU processor..."
+echo "🏢 Starting multi-restaurant WhatsApp bot with voice agent patterns..."
 
-# Create database directory if it doesn't exist
+# Create database and data directories
 mkdir -p /data
+mkdir -p /data/orders
 
-# Populate the database with menu items if it's empty
-echo "🗄️ Checking if database needs to be populated..."
+# Initialize SQLite database with basic tables if needed
+echo "🗄️ Initializing database..."
 python3 -c "
-import os
 import sqlite3
-import json
+import os
 
-# Check if database exists and has menu items
 db_path = '/data/orderbot.db'
-menu_json_path = 'menu.json'
-
-# Create connection
 conn = sqlite3.connect(db_path)
 cursor = conn.cursor()
 
-# Create tables if they don't exist
+# Create basic tables if they don't exist
 cursor.execute('''
-CREATE TABLE IF NOT EXISTS menu_items (
-    id INTEGER PRIMARY KEY,
-    name TEXT,
-    description TEXT,
-    price REAL,
-    category TEXT,
-    available INTEGER DEFAULT 1
-)
+    CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY,
+        phone_number TEXT UNIQUE,
+        name TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
 ''')
 
-# Check if menu items exist
-cursor.execute('SELECT COUNT(*) FROM menu_items')
-count = cursor.fetchone()[0]
+cursor.execute('''
+    CREATE TABLE IF NOT EXISTS orders (
+        id INTEGER PRIMARY KEY,
+        order_id TEXT UNIQUE,
+        user_id INTEGER,
+        restaurant_id TEXT,
+        total_amount REAL,
+        status TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users (id)
+    )
+''')
 
-if count == 0:
-    print('📦 Database is empty, populating with menu items...')
-    
-    # Load menu from JSON file
-    if os.path.exists(menu_json_path):
-        with open(menu_json_path, 'r', encoding='utf-8') as f:
-            menu_data = json.load(f)
-        
-        # Get the items array from the nested structure
-        items = menu_data.get('items', [])
-        
-        # Insert menu items
-        for item in items:
-            cursor.execute('''
-                INSERT INTO menu_items (name, description, price, category, available)
-                VALUES (?, ?, ?, ?, ?)
-            ''', (item['name'], item['description'], item['price'], item['category'], 1))
-        
-        conn.commit()
-        print(f'✅ Inserted {len(items)} menu items')
-    else:
-        print('⚠️ menu.json not found, creating default menu items...')
-        default_items = [
-            ('Taco de Carne Asada', 'Taco con carne asada', 25.0, 'Tacos'),
-            ('Taco de Pollo', 'Taco con pollo', 22.0, 'Tacos'),
-            ('Burrito de Carne', 'Burrito con carne y frijoles', 85.0, 'Burritos'),
-            ('Sope de Pollo', 'Sope con pollo', 35.0, 'Sopes'),
-            ('Agua de Horchata', 'Bebida de arroz', 30.0, 'Bebidas')
-        ]
-        
-        for item in default_items:
-            cursor.execute('''
-                INSERT INTO menu_items (name, description, price, category, available)
-                VALUES (?, ?, ?, ?, ?)
-            ''', (*item, 1))
-        
-        conn.commit()
-        print(f'✅ Inserted {len(default_items)} default menu items')
-else:
-    print(f'✅ Database already has {count} menu items')
-
+conn.commit()
 conn.close()
+print('✅ Database initialized')
 "
 
-echo "🌐 Starting server on port $PORT..."
+# Check restaurant configuration
+echo "🏢 Checking restaurant configuration..."
+python3 -c "
+import json
+import os
 
-# VAPI Environment Configuration
+config_path = 'config/restaurants.json'
+if os.path.exists(config_path):
+    with open(config_path, 'r') as f:
+        config = json.load(f)
+    
+    restaurants = config.get('restaurants', {})
+    print(f'✅ Found {len(restaurants)} configured restaurants:')
+    for phone_id, restaurant in restaurants.items():
+        print(f'  - {restaurant[\"name\"]} ({phone_id})')
+else:
+    print('⚠️ Restaurant configuration not found!')
+"
+
+echo "🌐 Starting server on port ${PORT:-8080}..."
+
+# Export environment variables
 export GROQ_API_KEY="${GROQ_API_KEY:-}"
 export WHATSAPP_ACCESS_TOKEN="${WHATSAPP_ACCESS_TOKEN:-}"
-export WHATSAPP_PHONE_NUMBER_ID="${WHATSAPP_PHONE_NUMBER_ID:-}"
 export WHATSAPP_VERIFY_TOKEN="${WHATSAPP_VERIFY_TOKEN:-}"
+export USE_WEBHOOK_V3="${USE_WEBHOOK_V3:-true}"
+export USE_WHATSAPP_AGENT_V2="${USE_WHATSAPP_AGENT_V2:-true}"
 
-# Firebase Configuration  
-export GOOGLE_APPLICATION_CREDENTIALS="${GOOGLE_APPLICATION_CREDENTIALS:-}"
-
-exec uvicorn app.main:app --host 0.0.0.0 --port $PORT 
+exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8080} 

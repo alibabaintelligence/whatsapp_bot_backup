@@ -72,7 +72,6 @@ whatsapp-orderbot/
 
 5. Edit the `.env` file with your API keys and configuration:
    ```
-   OPENAI_API_KEY=your_openai_api_key
    WHATSAPP_ACCESS_TOKEN=your_whatsapp_access_token
    WHATSAPP_PHONE_NUMBER_ID=your_whatsapp_phone_number_id
    WHATSAPP_VERIFY_TOKEN=your_webhook_verify_token
@@ -119,7 +118,7 @@ To receive messages from WhatsApp, you need to:
 
 4. Set your secrets:
    ```bash
-   fly secrets set OPENAI_API_KEY=your_openai_api_key WHATSAPP_ACCESS_TOKEN=your_whatsapp_access_token ...
+   WHATSAPP_ACCESS_TOKEN=your_whatsapp_access_token ...
    ```
 
 5. Deploy updates:

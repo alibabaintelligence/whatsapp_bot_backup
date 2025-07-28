@@ -1,0 +1,615 @@
+{
+  "restaurant_name": "Rocket Pizza",
+  "categories": [
+    {
+      "name": "Arma Tu Pizza",
+      "default_modifier_groups": [ "ingredientes", "ingredientes_extra", "orilla", "aderezos", "aderezos_extra"],
+      "items": [
+        {
+          "id": "pizza_satelital",
+          "name": "Pizza Satelital",
+          "price": 130,
+          "description": "Pizza de 8 pulgadas y 4 rebanadas (Individual)"
+        },
+        {
+          "id": "pizza_planetaria",
+          "name": "Pizza Planetaria",
+          "price": 230,
+          "description": "Pizza de 12 pulgadas y 8 rebanadas (Mediana)"
+        },
+        {
+          "id": "pizza_galactica",
+          "name": "Pizza Galáctica",
+          "price": 250,
+          "description": "Pizza de 14 pulgadas y 8 rebanadas (Grande)"
+        },
+        {
+          "id": "pizza_universal",
+          "name": "Pizza Universal",
+          "price": 270,
+          "description": "Pizza de 16 pulgadas y 12 rebanadas (Familiar)"
+        }
+      ]
+    },
+    {
+      "name": "ESTELARES",
+      "default_modifier_groups": ["tamano", "ingredientes_extra", "orilla", "aderezos", "aderezos_extra"],
+      "items": [
+        {
+          "id": "sunfire",
+          "name": "Sunfire",
+          "price": 260,
+          "description": "Jamón Serrano, Chistorra, Aceitunas y Pimiento Verde"
+        },
+        {
+          "id": "rocket",
+          "name": "Rocket",
+          "price": 260,
+          "description": "Pepperoni, Jamón, Champiñones, Cebolla, Aceitunas, Pimiento y Jalapeño"
+        },
+        {
+          "id": "supernova",
+          "name": "Supernova",
+          "price": 260,
+          "description": "Pepperoni, Jamón Tocino, Chorizo y Salchicha Italiana"
+        },
+        {
+          "id": "fireball",
+          "name": "Fireball",
+          "price": 260,
+          "description": "Boneless de pollo y nuestra salsa galactica"
+        },
+        {
+          "id": "bbq_chicken_pizza",
+          "name": "Bbq Chicken Pizza",
+          "price": 260,
+          "description": "Base salsa Bbq casera, pollo a la plancha, cebolla morada, tocino y jalapeños"
+        },
+        {
+          "id": "kriptonita",
+          "name": "Kriptonita",
+          "price": 260,
+          "description": "Espinacas, Tomate, Aceite de olivo y Queso parmesano"
+        },
+        {
+          "id": "vader",
+          "name": "Vader",
+          "price": 260,
+          "description": "Base Mantequilla y Ajo, Camarones, Pimiento verde y Cebolla morada"
+        },
+        {
+          "id": "space_invader",
+          "name": "Space Invader",
+          "price": 260,
+          "description": "Camarones, Pimiento verde, Cebolla morada y Aceitunas"
+        },
+        {
+          "id": "venus",
+          "name": "Venus",
+          "price": 260,
+          "description": "Champiñones, Cebolla morada, Aceitunas, Pimiento verde"
+        },
+        {
+          "id": "cosmic_pizza_vegana",
+          "name": "Cosmic Pizza 100% Vegana",
+          "price": 260,
+          "description": "Queso 100% vegano a base de aceite de coco, boneless de coliflor, pimiento y cebolla morada"
+        },
+        {
+          "id": "ufo",
+          "name": "UFO",
+          "price": 260,
+          "description": "Jamón Serrano, Higo, Queso de Cabra y Arugula"
+        },
+        {
+          "id": "houston_we_have_problem",
+          "name": "Houston We Have a Problem",
+          "price": 260,
+          "description": "En colaboración con Ladys BBQ- Pizza Grande con base de salsa bbq, smoked brisket, cebolla morada y jalapeño"
+        },
+        {
+          "id": "mooncheese",
+          "name": "MoonCheese",
+          "price": 260,
+          "description": "Deliciosa pizza de 4 quesos( Mozarella, Chéster, Monterey Jack & Cheddar)"
+        }
+      ]
+    },
+    {
+      "name": "COMBOS",
+      "default_modifier_groups": ["ingredientes", "ingredientes_extra", "orilla", "aderezos", "aderezos_extra"],
+      "items": [
+        {
+          "id": "star_combo",
+          "name": "Star Combo",
+          "price": 355,
+          "description": "Pizza Universal \"Familiar\" y X-Wings",
+          "modifier_exceptions": {
+            "include": ["salsa_x_wings"]
+          }
+        },
+        {
+          "id": "titan_combo", 
+          "name": "Titan Combo",
+          "price": 355,
+          "description": "Pizza Galactica \"Grande\" X wings y 2 refrescos (400 ml)",
+          "modifier_exceptions": {
+            "include": ["refrescos_dos", "salsa_x_wings"]
+          }
+        },
+        {
+          "id": "andromeda_combo",
+          "name": "Andrómeda Combo", 
+          "price": 355,
+          "description": "Pizza Galactica \"Grande\" + Spaguetti a la boloñesa + 2 refrescos (400ml)",
+          "modifier_exceptions": {
+            "include": ["refrescos_dos"]
+          }
+        },
+        {
+          "id": "eclipse_combo",
+          "name": "Eclipse Combo",
+          "price": 330,
+          "description": "Pizza Universal \"Familiar\", Wookies y 2 refrescos(400 ml)",
+          "modifier_exceptions": {
+            "include": ["refrescos_dos"]
+          }
+        },
+        {
+          "id": "antares_combo",
+          "name": "Antares Combo",
+          "price": 290,
+          "description": "Pizza Planetaria \"Mediana\" y Wookies + 2 refrescos (400ml)",
+          "modifier_exceptions": {
+            "include": ["refrescos_dos"]
+          }
+        },
+        {
+          "id": "lunatic_combo",
+          "name": "Lunatic Combo",
+          "price": 165,
+          "description": "Pizza Satelital \"Personal\" y refresco (400 ml)",
+          "modifier_exceptions": {
+            "include": ["refresco_uno"]
+          }
+        },
+        {
+          "id": "jupiter_combo",
+          "name": "Jupiter Combo",
+          "price": 355,
+          "description": "Pizza Universal \"Familiar\" y Spaguetti a la boloñesa",
+          "modifier_exceptions": {
+            "include": ["refresco_uno"]
+          }
+        },
+        {
+          "id": "mothership_combo",
+          "name": "Mothership Combo",
+          "price": 555,
+          "description": "2 Pizzas Galacticas \"Grandes\" de hasta 3 ingredientes + Wookies + 2 refrescos de 400ml.",
+          "multi_item": true,
+          "sub_items": [
+            {
+              "id": "pizza_1",
+              "name": "Pizza 1",
+              "type": "pizza",
+              "modifier_groups": ["ingredientes", "ingredientes_extra", "orilla"]
+            },
+            {
+              "id": "pizza_2",
+              "name": "Pizza 2", 
+              "type": "pizza",
+              "modifier_groups": ["ingredientes", "ingredientes_extra", "orilla"]
+            }
+          ],
+          "shared_modifiers": ["aderezos_max4", "aderezos_extra_max4", "refrescos_dos"]
+        },
+        {
+          "id": "geminis_combo",
+          "name": "Géminis Combo",
+          "price": 539,
+          "description": "2 Pizzas Universales \"Familiares\" de hasta 3 ingredientes + 2 refrescos (400 ml)",
+          "multi_item": true,
+          "sub_items": [
+            {
+              "id": "pizza_1",
+              "name": "Pizza 1",
+              "type": "pizza", 
+              "modifier_groups": ["ingredientes", "ingredientes_extra", "orilla"]
+            },
+            {
+              "id": "pizza_2",
+              "name": "Pizza 2",
+              "type": "pizza",
+              "modifier_groups": ["ingredientes", "ingredientes_extra", "orilla"]
+            }
+          ],
+          "shared_modifiers": ["aderezos", "aderezos_extra", "refrescos_dos"]
+        },
+        {
+          "id": "apolo_11_combo",
+          "name": "Apolo 11 Combo",
+          "price": 175,
+          "description": "Hot Dog italiano con salchicha 100% de res, base de salsa de tomate, queso mozarella y pepperoni + Wookies y refresco (400ml)",
+          "modifier_exceptions": {
+            "exclude": ["ingredientes", "ingredientes_extra", "orilla", "aderezos", "aderezos_extra"],
+            "include": ["refresco_uno"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "PROVISIONES",
+      "items": [
+        {
+          "id": "x_wings",
+          "name": "X-Wings",
+          "price": 155,
+          "description": "300 gr de Alitas de pollo bañadas en nuestra salsa cosmica",
+          "modifier_exceptions": {
+            "include": ["salsa_x_wings"]
+          }
+        },
+        {
+          "id": "wookies",
+          "name": "Wookies",
+          "price": 85,
+          "description": "Deliciosas papas gajo"
+        },
+        {
+          "id": "wookies_bacon_cheddar",
+          "name": "Wookies Bacon Cheddar",
+          "price": 135,
+          "description": "Papas gajo con queso cheddar y tocino"
+        },
+        {
+          "id": "boneless",
+          "name": "Boneless",
+          "price": 155,
+          "description": "300 gr de boneless de pollo"
+        },
+        {
+          "id": "spaguetti_bolonesa",
+          "name": "Orden de Spaguetti a la boloñesa",
+          "price": 150,
+          "description": "1 litro de spaguetti a la boloñesa"
+        },
+        {
+          "id": "apolo_11",
+          "name": "Apolo 11",
+          "price": 120,
+          "description": "Nuestro hot dog insignia, salchicha100% de res, salsa pomodoro, queso mozzarella y pepperoni"
+        },
+        {
+          "id": "astros",
+          "name": "Astros",
+          "price": 110,
+          "description": "Deliciosas bolitas de papa rellenas de queso cheddar y jalapeño"
+        },
+        {
+          "id": "dedos_de_queso",
+          "name": "Dedos de queso",
+          "price": 130,
+          "description": "Deliciosas bolitas de papa rellenas de queso cheddar y jalapeño"
+        }
+      ]
+    },
+    {
+      "name": "ENSALADAS",
+      "items": [
+        {
+          "id": "saladmandra",
+          "name": "Saladmandra",
+          "price": 155,
+          "description": "Ensalada de lechuga, tomate, elote, pechuga de pollo empanizada y mezcla de quesos"
+        },
+        {
+          "id": "chicken_starbust",
+          "name": "Chicken Starbust",
+          "price": 155,
+          "description": "Ensalada de lechuga, tomate, pechuga a la parrilla, queso parmesano y aderezo cesar"
+        },
+        {
+          "id": "green_planet",
+          "name": "Green Planet",
+          "price": 125,
+          "description": "Ensalada de lechuga, tomate, champiñones, aceitunas, queso vegano y aderezo cesar"
+        },
+        {
+          "id": "cosmic_salad_vegana",
+          "name": "Cosmic Salad 100% vegana",
+          "price": 160,
+          "description": "Ensalada de lechuga, tomate, elote, boneless de coliflor sabor buffalo, queso vegano y tiritas de tortilla"
+        }
+      ]
+    },
+    {
+      "name": "POSTRES",
+      "items": [
+        {
+          "id": "rollo_nutella",
+          "name": "Rollo de nutella",
+          "price": 150,
+          "description": "Delicioso rollo de nutella y queso philadelphia"
+        },
+        {
+          "id": "rollo_glorias",
+          "name": "Rollo de glorias",
+          "price": 150,
+          "description": "Delicioso rollo de Gloria y Queso Mozarella"
+        },
+        {
+          "id": "meteoritos",
+          "name": "Meteoritos",
+          "price": 110,
+          "description": "3 Mini beignets franceses rellenos de cacao y avellana"
+        }
+      ]
+    },
+    {
+      "name": "REFRESCOS",
+      "items": [
+        {
+          "id": "coca_cola_regular_individual",
+          "name": "Coca Cola Regular (400ml)",
+          "price": 35,
+          "description": "Coca Cola Regular (400ml)"
+        },
+        {
+          "id": "coca_cola_light_individual",
+          "name": "Coca Cola Light (400ml)",
+          "price": 35,
+          "description": "Coca Cola Light (400ml)"
+        },
+        {
+          "id": "coca_cola_sin_azucar_individual",
+          "name": "Coca Cola Sin Azúcar (400 ml)",
+          "price": 35,
+          "description": "Coca Cola Sin Azúcar (400 ml)"
+        },
+        {
+          "id": "sprite_individual",
+          "name": "Sprite (400ml)",
+          "price": 35,
+          "description": "Sprite (400ml)"
+        },
+        {
+          "id": "fanta_individual",
+          "name": "Fanta (400ml)",
+          "price": 35,
+          "description": "Fanta (400ml)"
+        },
+        {
+          "id": "joya_de_ponche_individual",
+          "name": "Joya de Ponche (400ml)",
+          "price": 35,
+          "description": "Joya de Ponche (400ml)"
+        },
+        {
+          "id": "agua_de_jamaica_individual",
+          "name": "Agua de jamaica (600 ml)",
+          "price": 35,
+          "description": "Agua de jamaica (600 ml)"
+        },
+        {
+          "id": "limonada_individual",
+          "name": "Limonada (600 ml)",
+          "price": 35,
+          "description": "Limonada (600 ml)"
+        },
+        {
+          "id": "agua_natural_individual",
+          "name": "Agua natural (600 ml)",
+          "price": 35,
+          "description": "Agua natural (600 ml)"
+        },
+        {
+          "id": "joya_de_manzana",
+          "name": "Joya de Manzana (400ml)",
+          "price": 35,
+          "description": "Joya de Manzana (400ml)"
+        }
+      ]
+    }
+  ],
+
+  "modifier_groups": [
+    {
+      "id": "tamano",
+      "name": "Tamaño",
+      "required": true,
+      "min_select": 1,
+      "max_select": 1,
+      "items": [
+        { "id": "tamano_planetaria", "name": "Planetaria", "price": 0 },
+        { "id": "tamano_galactica",  "name": "Galáctica",  "price": 20 },
+        { "id": "tamano_universal",  "name": "Universal",  "price": 40 }
+      ]
+    },
+    {
+      "id": "orilla",
+      "name": "Orilla",
+      "required": true,
+      "min_select": 1,
+      "max_select": 1,
+      "items": [
+        { "id": "orilla_mozarella",   "name": "Mozarella",   "price": 50 },
+        { "id": "orilla_philadelphia","name": "Philadelphia","price": 50 },
+        { "id": "orilla_normal",      "name": "Normal",      "price": 0  }
+      ]
+    },
+    {
+      "id": "ingredientes",
+      "name": "Ingredientes",
+      "required": true,
+      "min_select": 1,
+      "max_select": 3,
+        "items": [
+          { "id": "pepperoni", "name": "Pepperoni", "price": 0 },
+          { "id": "jamon", "name": "Jamón", "price": 0 },
+          { "id": "tocino", "name": "Tocino", "price": 0 },
+          { "id": "chorizo", "name": "Chorizo", "price": 0 },
+          { "id": "tomate", "name": "Tomate", "price": 0 },
+          { "id": "salchicha_italiana", "name": "Salchicha Italiana", "price": 0 },
+          { "id": "champiñones", "name": "Champiñones", "price": 0 },
+          { "id": "pimiento_verde", "name": "Pimiento Verde", "price": 0 },
+          { "id": "aceitunas_negras", "name": "Aceitunas Negras", "price": 0 },
+          { "id": "espinacas", "name": "Espinacas", "price": 0 },
+          { "id": "jalapeño", "name": "Jalapeño", "price": 0 },
+          { "id": "cebolla_morada", "name": "Cebolla Morada", "price": 0 },
+          { "id": "piña", "name": "Piña", "price": 0 },
+          { "id": "queso", "name": "Queso", "price": 0 },
+          { "id": "arugula", "name": "Arugula", "price": 0 }
+        ]
+      
+    },
+    {
+      "id": "ingredientes_extra",
+      "name": "Ingredientes Extra",
+      "required": false,
+      "min_select": 0,
+      "max_select": 10,
+      "items": [
+        { "id": "pepperoni_extra", "name": "Pepperoni Extra", "price": 35 },
+        { "id": "jamon_extra", "name": "Jamón Extra", "price": 35 },
+        { "id": "tocino_extra", "name": "Tocino Extra", "price": 35 },
+        { "id": "chorizo_extra", "name": "Chorizo Extra", "price": 35 },
+        { "id": "tomate_extra", "name": "Tomate Extra", "price": 35 },
+        { "id": "salchicha_italiana_extra", "name": "Salchicha Italiana Extra", "price": 35 },
+        { "id": "champiñones_extra", "name": "Champiñones Extra", "price": 35 },
+        { "id": "pimiento_verde_extra", "name": "Pimiento Verde Extra", "price": 35 },
+        { "id": "aceitunas_negras_extra", "name": "Aceitunas Negras Extra", "price": 35 },
+        { "id": "espinacas_extra", "name": "Espinacas Extra", "price": 35 },
+        { "id": "jalapeño_extra", "name": "Jalapeño Extra", "price": 35 },
+        { "id": "cebolla_morada_extra", "name": "Cebolla Morada Extra", "price": 35 },
+        { "id": "piña_extra", "name": "Piña Extra", "price": 35 },
+        { "id": "queso_extra", "name": "Queso Extra", "price": 35 },
+        { "id": "arugula_extra", "name": "Arugula Extra", "price": 35 },
+        { "id": "camarones", "name": "Camarones", "price": 60 },
+        { "id": "chistorra", "name": "Chistorra", "price": 60 },
+        { "id": "jamon_serrano", "name": "Jamón Serrano", "price": 60 },
+        { "id": "cambio_queso_vegano", "name": "Cambio a Queso Vegano", "price": 60 },
+        { "id": "higo", "name": "Higo", "price": 60 },
+        { "id": "queso_cabra", "name": "Queso de cabra", "price": 60 }
+      ]
+ 
+    },
+    {
+      "id": "aderezos",
+      "name": "Aderezos",
+      "required": true,
+      "min_select": 2,
+      "max_select": 2,
+      "items": [
+        { "id": "chipotle", "name": "Chipotle", "price": 0 },
+        { "id": "ranch", "name": "Ranch", "price": 0 },
+        { "id": "salsa_cosmica", "name": "Salsa Cósmica (de la casa)", "price": 0 }
+      ]
+    },
+    {
+      "id": "aderezos_extra",
+      "name": "Aderezos Extra",
+      "required": false,
+      "min_select": 0,
+      "max_select": 3,
+      "items": [
+        { "id": "chipotle_extra", "name": "Chipotle Extra", "price": 20 },
+        { "id": "ranch_extra", "name": "Ranch Extra", "price": 20 },
+        { "id": "salsa_cosmica_extra", "name": "Salsa Cósmica (de la casa) Extra", "price": 20 }
+      ]
+    },
+    {
+      "id": "soda",
+      "name": "Refresco",
+      "required": false,
+      "min_select": 0,
+      "max_select": 1,
+      "items": [
+        { "id": "coca_cola_regular", "name": "Coca Cola Regular (400ml)", "price": 0 },
+        { "id": "coca_cola_light", "name": "Coca Cola Light (400ml)", "price": 0 },
+        { "id": "coca_cola_sin_azucar", "name": "Coca Cola Sin Azúcar (400 ml)", "price": 0 },
+        { "id": "sprite", "name": "Sprite (400ml)", "price": 0 },
+        { "id": "fanta", "name": "Fanta (400ml)", "price": 0 },
+        { "id": "joya_de_ponche", "name": "Joya de Ponche (400ml)", "price": 0 },
+        { "id": "agua_de_jamaica", "name": "Agua de jamaica (600 ml)", "price": 0 },
+        { "id": "limonada", "name": "Limonada (600 ml)", "price": 0 },
+        { "id": "agua_natural", "name": "Agua natural (600 ml)", "price": 0 }
+         ]
+      
+    },
+    {
+      "id": "refrescos_dos",
+      "name": "Dos Refrescos",
+      "required": true,
+      "min_select": 2,
+      "max_select": 2,
+      "items": [
+        { "id": "coca_cola_regular", "name": "Coca Cola Regular (400ml)", "price": 0 },
+        { "id": "coca_cola_light", "name": "Coca Cola Light (400ml)", "price": 0 },
+        { "id": "coca_cola_sin_azucar", "name": "Coca Cola Sin Azúcar (400 ml)", "price": 0 },
+        { "id": "sprite", "name": "Sprite (400ml)", "price": 0 },
+        { "id": "fanta", "name": "Fanta (400ml)", "price": 0 },
+        { "id": "joya_de_ponche", "name": "Joya de Ponche (400ml)", "price": 0 },
+        { "id": "agua_de_jamaica", "name": "Agua de jamaica (600 ml)", "price": 0 },
+        { "id": "limonada", "name": "Limonada (600 ml)", "price": 0 },
+        { "id": "agua_natural", "name": "Agua natural (600 ml)", "price": 0 }
+      ]
+    },
+    {
+      "id": "refresco_uno",
+      "name": "Un Refresco",
+      "required": true,
+      "min_select": 1,
+      "max_select": 1,
+      "items": [
+        { "id": "coca_cola_regular", "name": "Coca Cola Regular (400ml)", "price": 0 },
+        { "id": "coca_cola_light", "name": "Coca Cola Light (400ml)", "price": 0 },
+        { "id": "coca_cola_sin_azucar", "name": "Coca Cola Sin Azúcar (400 ml)", "price": 0 },
+        { "id": "sprite", "name": "Sprite (400ml)", "price": 0 },
+        { "id": "fanta", "name": "Fanta (400ml)", "price": 0 },
+        { "id": "joya_de_ponche", "name": "Joya de Ponche (400ml)", "price": 0 },
+        { "id": "agua_de_jamaica", "name": "Agua de jamaica (600 ml)", "price": 0 },
+        { "id": "limonada", "name": "Limonada (600 ml)", "price": 0 },
+        { "id": "agua_natural", "name": "Agua natural (600 ml)", "price": 0 }
+      ]
+    },
+    {
+      "id": "salsa_x_wings", 
+      "name": "Salsa X Wings",
+      "required": true,
+      "min_select": 1,
+      "max_select": 1,
+      "items": [
+        { "id": "salsa_bbq", "name": "Salsa BBQ", "price": 0 },
+        { "id": "salsa_buffalo", "name": "Salsa Buffalo", "price": 0 },
+        { "id": "salsa_teriyaki", "name": "Salsa Teriyaki", "price": 0 },
+        { "id": "salsa_miel_mostaza", "name": "Salsa Miel Mostaza", "price": 0 }
+      ]
+    },
+    {
+      "id": "aderezos_max4",
+      "name": "Aderezos",
+      "required": false,
+      "min_select": 0,
+      "max_select": 4,
+      "items": [
+        { "id": "chipotle", "name": "Chipotle", "price": 0 },
+        { "id": "ranch", "name": "Ranch", "price": 0 },
+        { "id": "salsa_cosmica", "name": "Salsa Cósmica (de la casa)", "price": 0 }
+      ]
+    },
+    {
+      "id": "aderezos_extra_max4",
+      "name": "Aderezos Extra",
+      "required": false,
+      "min_select": 0,
+      "max_select": 4,
+      "items": [
+        { "id": "chipotle_extra", "name": "Chipotle Extra", "price": 20 },
+        { "id": "ranch_extra", "name": "Ranch Extra", "price": 20 },
+        { "id": "salsa_cosmica_extra", "name": "Salsa Cósmica (de la casa) Extra", "price": 20 }
+      ]
+    }
+  ]
+
+}

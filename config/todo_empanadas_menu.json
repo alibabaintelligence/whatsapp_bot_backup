@@ -1,0 +1,132 @@
+{
+  "restaurant_name": "Todo Empanadas",
+  "categories": [
+    {
+      "name": "Empanadas Argentinas",
+      "items": [
+        {
+          "id": "empanada_carne",
+          "name": "Empanada de Carne",
+          "price": 35
+        },
+        {
+          "id": "empanada_pollo",
+          "name": "Empanada de Pollo",
+          "price": 32
+        },
+        {
+          "id": "empanada_jamon_queso",
+          "name": "Empanada de Jamón y Queso",
+          "price": 30
+        },
+        {
+          "id": "empanada_humita",
+          "name": "Empanada de Humita",
+          "price": 28
+        },
+        {
+          "id": "empanada_caprese",
+          "name": "Empanada Caprese",
+          "price": 38
+        }
+      ]
+    },
+    {
+      "name": "Empanadas Mexicanas",
+      "items": [
+        {
+          "id": "empanada_tinga",
+          "name": "Empanada de Tinga",
+          "price": 40
+        },
+        {
+          "id": "empanada_rajas_poblano",
+          "name": "Empanada de Rajas con Poblano",
+          "price": 35
+        },
+        {
+          "id": "empanada_cochinita",
+          "name": "Empanada de Cochinita Pibil",
+          "price": 42
+        },
+        {
+          "id": "empanada_huitlacoche",
+          "name": "Empanada de Huitlacoche",
+          "price": 38
+        }
+      ]
+    },
+    {
+      "name": "Empanadas Dulces",
+      "items": [
+        {
+          "id": "empanada_dulce_leche",
+          "name": "Empanada de Dulce de Leche",
+          "price": 25
+        },
+        {
+          "id": "empanada_manzana",
+          "name": "Empanada de Manzana",
+          "price": 22
+        },
+        {
+          "id": "empanada_membrillo",
+          "name": "Empanada de Membrillo",
+          "price": 20
+        }
+      ]
+    },
+    {
+      "name": "Bebidas",
+      "items": [
+        {
+          "id": "mate_cocido",
+          "name": "Mate Cocido",
+          "price": 15
+        },
+        {
+          "id": "agua_fresca",
+          "name": "Agua Fresca",
+          "price": 12
+        },
+        {
+          "id": "refresco_lata",
+          "name": "Refresco en Lata",
+          "price": 20
+        },
+        {
+          "id": "cerveza_quilmes",
+          "name": "Cerveza Quilmes",
+          "price": 35
+        }
+      ]
+    },
+    {
+      "name": "Combos",
+      "items": [
+        {
+          "id": "combo_clasico",
+          "name": "Combo Clásico (3 empanadas + bebida)",
+          "price": 110
+        },
+        {
+          "id": "combo_mixto",
+          "name": "Combo Mixto (2 saladas + 1 dulce + bebida)",
+          "price": 95
+        },
+        {
+          "id": "combo_familiar",
+          "name": "Combo Familiar (8 empanadas + 2 bebidas)",
+          "price": 280
+        }
+      ]
+    }
+  ],
+  "modifiers": {
+    "extra_picante": "Extra Picante",
+    "sin_cebolla": "Sin Cebolla",
+    "extra_queso": "Extra Queso",
+    "bien_doradita": "Bien Doradita",
+    "sin_aceitunas": "Sin Aceitunas"
+  }
+}

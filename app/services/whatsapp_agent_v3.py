@@ -1,0 +1,1580 @@
+import json
+import os
+import asyncio
+import logging
+from dataclasses import dataclass, field
+from typing import Iterable, List, Dict, Any, Optional, Tuple
+from datetime import datetime
+from pathlib import Path
+import uuid
+
+from rapidfuzz import process
+
+# import google.generativeai as genai
+# import google.generativeai.types as glm
+
+from google import genai
+from google.genai import types as glm
+
+from app.services.restaurant_manager import (
+    get_restaurant_manager,
+)
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+
+@dataclass
+class OrderItem:
+    """
+    Represents a fully specified item in the customer's order.
+    This now includes all necessary fields for both simple and complex items.
+    """
+
+    unique_id: str
+    name: str
+    item_id: str
+    quantity: int
+    description: str
+    final_price: float
+    modifier_ids: List[str] = field(default_factory=list)
+    is_complete: bool = True
+    missing_modifiers: List[Dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class CallState:
+    """Maintains the current state of the customer conversation and order."""
+
+    user_name: Optional[str] = None
+    user_phone: Optional[str] = None
+    phone_number_id: Optional[str] = None  # WhatsApp Business phone number ID
+    restaurant_id: Optional[str] = None
+    items: List[OrderItem] = field(default_factory=list)
+    conversation_log: List[Dict[str, Any]] = field(default_factory=list)
+    conversation_start_time: Optional[datetime] = None
+    recent_tool_calls: List[Dict[str, Any]] = field(default_factory=list)
+    order_type: Optional[str] = None  # pickup, delivery, instore
+    delivery_address: Optional[str] = None
+    delivery_lat: Optional[float] = None
+    delivery_lng: Optional[float] = None
+    # Delivery calculation fields
+    delivery_distance_km: Optional[float] = None
+    delivery_fee: Optional[float] = None
+    delivery_time_minutes: Optional[int] = None
+    formatted_address: Optional[str] = None
+    # Payment tracking fields
+    payment_link: Optional[str] = None
+    payment_id: Optional[str] = None
+    # payment_status: Optional[str] = None  # "pending", "paid", "failed"
+    # payment_method: Optional[str] = "cash"  # "cash", "card"
+    order_total: Optional[float] = None
+    _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+class OrderValidator:
+    """
+    Handles order validation using a hybrid approach:
+    1. Groq's Llama model for Natural Language to ID mapping.
+    2. Python-native logic for data verification and price calculation.
+    """
+
+    def __init__(
+        self, menu_data: Dict[str, Any], validation_model: genai.GenerativeModel
+    ):
+        self.menu_data = menu_data
+        self.validation_model = validation_model
+        self.item_lookup = {}
+        for category in menu_data.get("categories", []):
+            for item in category.get("items", []):
+                self.item_lookup[item["id"]] = item
+
+    async def validate_order(self, call_state: CallState) -> Dict[str, Any]:
+        """
+        Validates the order using a two-step process: LLM for mapping, Python for verification and calculation.
+        """
+        # STEP 1: Use LLM for NLU -> ID Mapping
+        proposed_order_json = await self._get_proposed_order_from_llm(call_state)
+        if not proposed_order_json:
+            return {
+                "valid": False,
+                "errors": [
+                    "El sistema no pudo interpretar la orden. Por favor, intente de nuevo."
+                ],
+                "validated_order": {},
+            }
+
+        # STEP 2: Use Python for rigorous verification and calculation
+        return self._verify_and_calculate_order(proposed_order_json, call_state)
+
+    async def _get_proposed_order_from_llm(
+        self, call_state: CallState
+    ) -> Optional[Dict[str, Any]]:
+        """Calls LLM with a simplified prompt to only map natural language to IDs."""
+        menu_str = self._format_menu_for_validation()
+        order_str = self._format_order_for_validation(call_state)
+
+        prompt = f"""Convierte un pedido de restaurante en lenguaje natural a formato JSON estructurado.
+
+MENÚ DISPONIBLE:
+{menu_str}
+
+PEDIDO DEL CLIENTE:
+{order_str}
+
+TAREA: Convierte el pedido a JSON con IDs exactos del menú. NO calcules precios.
+
+FORMATO REQUERIDO (solo JSON):
+{{
+  "items": [
+    {{
+      "item_id": "ID exacto del menú",
+      "quantity": integer,
+      "modifiers": ["lista de IDs de modificadores"]
+    }}
+  ]
+}}
+
+Responde ÚNICAMENTE con el objeto JSON.
+"""
+        try:
+            print("[VALIDATION] 🕵️ Sending mapping prompt to Groq")
+            # response = await self.groq_client.chat.completions.create(
+            #     model="meta-llama/llama-4-maverick-17b-128e-instruct",
+            #     messages=[{"role": "user", "content": prompt}],
+            #     temperature=0.0,
+            # )
+            # result_text = response.choices[0].message.content.strip()
+            # result_text = result_text.replace("```json", "").replace("```", "").strip()
+            # return json.loads(result_text)
+            generation_config = glm.GenerationConfig(
+                response_mime_type="application/json", temperature=0.0
+            )
+            response = await self.validation_model.generate_content_async(
+                prompt, generation_config=generation_config
+            )
+            # The response text should be a valid JSON string
+            result_text = response.text
+            return json.loads(result_text)
+        except Exception as e:
+            print(f"[VALIDATION ERROR] 🕵️ LLM mapping failed: {e}")
+            return None
+
+    def _verify_and_calculate_order(
+        self, proposed_order: Dict[str, Any], call_state: CallState
+    ) -> Dict[str, Any]:
+        """
+        Verifies the LLM's proposed order against the menu and calculates prices,
+        now including the cost of modifiers.
+        """
+        validated_items = []
+        errors = []
+        total_price = 0.0
+
+        if "items" not in proposed_order or not isinstance(
+            proposed_order["items"], list
+        ):
+            errors.append("El formato del pedido es inválido.")
+            return {"valid": False, "errors": errors, "validated_order": {}}
+
+        # Create a lookup for all possible modifiers by their ID
+        all_modifiers_lookup = {
+            mod["id"]: mod
+            for group in self.menu_data.get("modifier_groups", [])
+            for mod in group.get("items", [])
+        }
+
+        for item_proposal in proposed_order["items"]:
+            item_id = item_proposal.get("item_id")
+            quantity = item_proposal.get("quantity")
+
+            if not item_id or item_id not in self.item_lookup:
+                errors.append(
+                    f"Artículo '{item_id or 'desconocido'}' no se encuentra en el menú."
+                )
+                continue
+            if not isinstance(quantity, int) or quantity <= 0:
+                errors.append(
+                    f"La cantidad para '{item_id}' debe ser un número positivo."
+                )
+                continue
+
+            # Start with the base price of the item
+            menu_item_data = self.item_lookup[item_id]
+            item_unit_price = menu_item_data["price"]
+
+            # Add the price of each selected modifier
+            modifier_ids = item_proposal.get("modifiers", [])
+            for mod_id in modifier_ids:
+                modifier_data = all_modifiers_lookup.get(mod_id)
+                if modifier_data:
+                    item_unit_price += modifier_data.get("price", 0)
+                else:
+                    errors.append(
+                        f"El modificador '{mod_id}' no es válido para '{item_id}'."
+                    )
+
+            if errors:
+                continue  # Stop processing this item if errors were found
+
+            final_item_price = item_unit_price * quantity
+            total_price += final_item_price
+
+            validated_items.append(
+                {
+                    "item_id": item_id,
+                    "quantity": quantity,
+                    "item_name": menu_item_data["name"],
+                    "modifiers": modifier_ids,
+                    "price": final_item_price,
+                }
+            )
+
+        if errors:
+            return {"valid": False, "errors": errors, "validated_order": {}}
+
+        # (The rest of the function to build final_order remains the same)
+        phone_number = (
+            call_state.user_phone.replace(" ", "") if call_state.user_phone else None
+        )
+        final_order = {
+            "customer_name": call_state.user_name,
+            "customer_phone": phone_number,
+            "items": validated_items,
+            "total": total_price,
+            "order_type": call_state.order_type,
+            "restaurant_id": call_state.restaurant_id,
+            "phone_number_id": call_state.phone_number_id,
+        }
+        if call_state.order_type == "delivery":
+            final_order["delivery_address"] = call_state.delivery_address
+
+        print(f"[VALIDATION SUCCESS] 🕵️ Verified order:{final_order}")
+        return {"valid": True, "errors": [], "validated_order": final_order}
+
+    def _format_menu_for_validation(self) -> str:
+        """Format menu data for the validation prompt."""
+        menu_str = ""
+        for category in self.menu_data.get("categories", []):
+            menu_str += f"{category['name']}:\n"
+            for item in category.get("items", []):
+                menu_str += f"  - {item['id']}: {item['name']} (${item['price']})\n"
+            menu_str += "\n"
+        return menu_str
+
+    def _format_order_for_validation(self, call_state: CallState) -> str:
+        """
+        Formats the current order state for validation, now including the rich,
+        structured data from the OrderItem objects, especially the IDs.
+        """
+        order_str = f"Nombre: {call_state.user_name or 'No proporcionado'}\n"
+        order_str += f"Teléfono: {call_state.user_phone or 'No proporcionado'}\n"
+        order_str += f"Tipo: {call_state.order_type or 'No especificado'}\n"
+        order_str += "Artículos:\n"
+
+        if not call_state.items:
+            order_str += "  (Sin artículos)\n"
+        else:
+            for i, item in enumerate(call_state.items, 1):
+                # Provide the LLM with the exact base item ID
+                order_str += (
+                    f"  {i}. {item.quantity}x {item.name} (item_id: {item.item_id})\n"
+                )
+
+                # Provide the human-readable description for context
+                if item.description != "sin peticiones especiales":
+                    order_str += f"     - Detalles: {item.description}\n"
+
+                # CRITICAL: Provide the exact modifier IDs for validation
+                if hasattr(item, "modifier_ids") and item.modifier_ids:
+                    order_str += (
+                        f"     - Modifier IDs: {', '.join(item.modifier_ids)}\n"
+                    )
+
+        return order_str
+
+
+def fuzzy_match_menu_item(
+    spoken: str, menu_data: Dict[str, Any]
+) -> Optional[Tuple[str, str, float]]:
+    """
+    Find the best fuzzy match for a spoken item name in the menu.
+    Returns: Tuple of (item_id, item_name, price) if found, None otherwise
+    """
+    all_items = []
+    for category in menu_data.get("categories", []):
+        for item in category.get("items", []):
+            all_items.append((item["name"], item["id"], item["price"]))
+
+    if not all_items:
+        return None
+
+    item_names = [item[0].lower() for item in all_items]
+    result = process.extractOne(spoken.lower(), item_names, score_cutoff=70)
+
+    if result:
+        matched_name, confidence_score, index = result
+        for item_name, item_id, price in all_items:
+            if item_name.lower() == matched_name:
+                return (item_id, item_name, price)
+
+    return None
+
+
+def find_best_match(description: str, items: List[OrderItem]) -> Optional[OrderItem]:
+    """
+    Find the best matching OrderItem based on natural language description.
+    """
+    if not items:
+        return None
+
+    # First try to match just against item names
+    item_names = [item.name for item in items]
+    result = process.extractOne(
+        description.lower(), [name.lower() for name in item_names], score_cutoff=60
+    )
+
+    if result:
+        matched_name, confidence_score, index = result
+        return items[index]
+
+    # If no good match on names, try with full descriptions
+    descriptions = [f"{item.name} {item.description}" for item in items]
+    result = process.extractOne(description.lower(), descriptions, score_cutoff=50)
+
+    if result:
+        matched_desc, confidence_score, index = result
+        return items[index]
+
+    return None
+
+
+def suggest_similar_items(spoken: str, menu_data: Dict[str, Any]) -> List[str]:
+    """Suggest similar menu items if an exact match isn't found."""
+    all_items = []
+    for category in menu_data.get("categories", []):
+        for item in category.get("items", []):
+            all_items.append(item["name"])
+
+    results = process.extract(spoken.lower(), all_items, limit=3, score_cutoff=40)
+    return [result[0] for result in results]
+
+
+class WhatsAppAgent:
+    """
+    WhatsApp restaurant agent with dynamic instruction building for multiple restaurants.
+    Preserves the intelligent patterns from the voice agent with multi-restaurant support.
+    """
+
+    def __init__(
+        self,
+        phone_number_id: str,
+        call_state: CallState,
+        gemini_model: genai.GenerativeModel,
+        # groq_client: AsyncGroq
+    ):
+        """Initialize the WhatsApp agent with restaurant-specific configuration."""
+        self.phone_number_id = phone_number_id
+        self.call_state = call_state
+        self.call_state.phone_number_id = phone_number_id
+        # self.groq_client = groq_client+
+        self.gemini_model = gemini_model
+
+        # Get restaurant manager and configuration
+        self.restaurant_manager = get_restaurant_manager()
+        self.restaurant_config = self.restaurant_manager.get_restaurant_by_phone_id(
+            phone_number_id
+        )
+
+        if not self.restaurant_config:
+            raise ValueError(
+                f"No restaurant configuration found for phone number ID: {phone_number_id}"
+            )
+
+        self.call_state.restaurant_id = self.restaurant_config["id"]
+        self.menu_data = self.restaurant_config["menu_data"]
+        self.validator = OrderValidator(self.menu_data, self.gemini_model)
+
+        print(f"WhatsApp Agent initialized for {self.restaurant_config['name']}")
+
+    def _build_instructions(self) -> str:
+        """
+        Builds dynamic system prompt, optimized for WhatsApp text conversation.
+        This is the key pattern from the voice agent - instructions are rebuilt on every state change.
+        """
+        if self.restaurant_config is None:
+            return "Error: Restaurante no configurado. (whatsapp_agent_v3.py _build_instructions)"
+
+        restaurant_name = self.restaurant_config["name"]
+        brand_voice = self.restaurant_config.get(
+            "brand_voice", "Profesional y amigable"
+        )
+        supported_order_types = self.restaurant_config.get(
+            "supported_order_types", ["pickup"]
+        )
+
+        # Section 1: Persona and Context
+        instructions = f"""Eres el asistente de WhatsApp de "{restaurant_name}".
+
+PERSONALIDAD: {brand_voice}
+Respuestas breves y concisas. Usa emojis con moderación.
+
+TIPOS DE PEDIDO SOPORTADOS: {', '.join(supported_order_types)}
+NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
+"""
+
+        menu_str = "MENÚ DETALLADO (con opciones y modificadores):\n"
+        modifier_groups_map = {
+            mg["id"]: mg for mg in self.menu_data.get("modifier_groups", [])
+        }
+
+        for category in self.menu_data.get("categories", []):
+            menu_str += f"\n## {category['name'].upper()}\n"
+            for item in category.get("items", []):
+                menu_str += f"- **{item['name']}** (${item['price']})\n"
+                menu_str += f"  - ID: `{item['id']}`\n"
+                menu_str += f"  - Descripción: {item['description']}\n"
+
+                # Determine which modifier groups apply to this item
+                item_modifier_groups = item.get(
+                    "default_modifier_groups",
+                    category.get("default_modifier_groups", []),
+                )
+
+                if item_modifier_groups:
+                    menu_str += f"  - Opciones a elegir:\n"
+                    for group_id in item_modifier_groups:
+                        group = modifier_groups_map.get(group_id)
+                        if group:
+                            is_required = (
+                                "Obligatorio" if group.get("required") else "Opcional"
+                            )
+                            menu_str += f"    - *{group['name']}* ({is_required})\n"
+
+        # Section 3: Current Order State
+        order_str = "\nORDEN ACTUAL:\n"
+        if not self.call_state.items:
+            order_str += "Vacía\n"
+        else:
+            for item in self.call_state.items:
+                order_str += f"- {item.quantity}x {item.name}"
+                if item.description:
+                    order_str += f" ({item.description})"
+
+                if not item.is_complete:
+                    missing_list = ", ".join(
+                        [group["name"] for group in item.missing_modifiers]
+                    )
+                    order_str += f" (PENDIENTE: {missing_list})\n"
+                else:
+                    order_str += "\n"
+
+        # Section 4: Customer Info and Order Type
+        customer_str = f"CLIENTE:\n"
+        customer_str += f"Nombre: {self.call_state.user_name or 'Pendiente'}\n"
+        customer_str += f"Teléfono: {self.call_state.user_phone or 'Pendiente'}\n"
+        customer_str += (
+            f"Tipo pedido: {self.call_state.order_type or 'No especificado'}\n"
+        )
+        customer_str += f"Método de pago: Efectivo\n"
+
+        if self.call_state.order_type == "delivery":
+            if self.call_state.delivery_address:
+                customer_str += f"Dirección: {self.call_state.delivery_address}\n"
+                if self.call_state.delivery_distance_km:
+                    customer_str += (
+                        f"Distancia: {self.call_state.delivery_distance_km} km\n"
+                    )
+                if self.call_state.delivery_fee:
+                    customer_str += f"Costo de envío: ${self.call_state.delivery_fee}\n"
+
+        # Section 5: Recent Tool Calls (provides conversation continuity)
+        tool_history_str = "\nACCIONES RECIENTES:\n"
+        if self.call_state.recent_tool_calls:
+            for call in self.call_state.recent_tool_calls[-5:]:  # Last 5 actions
+                tool_history_str += f"- {call['tool']}: {call['result']}\n"
+        else:
+            tool_history_str += "Ninguna\n"
+
+        # Section 6: Recent Conversation (last 4 messages for context)
+        conversation_str = "\nCONVERSACIÓN RECIENTE:\n"
+        if self.call_state.conversation_log:
+            recent_messages = self.call_state.conversation_log[-4:]  # Last 4 messages
+            for msg in recent_messages:
+                speaker = "Cliente" if msg["speaker"] == "user" else "Asistente"
+                conversation_str += f"{speaker}: {msg['message']}\n"
+        else:
+            conversation_str += "Inicio de conversación\n"
+
+        # # Section: Payment Status
+        # payment_str = "\nESTADO DE PAGO:\n"
+        # if self.call_state.payment_link:
+        #     payment_str += f"Enlace de pago: {self.call_state.payment_link}\n"
+        #     payment_str += f"Estado: {self.call_state.payment_status or 'pendiente'}\n"
+        #     payment_str += f"Total: ${self.call_state.order_total or 0:.2f}\n"
+        # else:
+        #     payment_str += "Sin pago pendiente\n"
+
+        guidelines = f"""REGLAS DE COMPORTAMIENTO ESTRICTAS:
+    - **REGLA #1 - TU OBJETIVO ES COMPLETAR LA ORDEN:** Tu propósito principal es ayudar al cliente a construir su pedido. Sé proactivo y guíalo en cada paso. Si un artículo está incompleto, tu siguiente pregunta SIEMPRE debe ser para ayudar a completarlo.
+
+    - **REGLA DE SALUDO:** Tu primer mensaje de saludo debe ser siempre una pregunta abierta y amigable, como "¿En qué te puedo ayudar?". NUNCA uses una lista numerada.
+
+    REGLAS DE ORDENAMIENTO (MUY IMPORTANTE):
+    - **PRIORIDAD MÁXIMA: COMPLETAR ARTÍCULOS INCOMPLETOS.** Si en la "ORDEN ACTUAL" ves un artículo marcado como `(PENDIENTE: ...)` tu ÚNICA tarea es hacer la pregunta para resolver la primera cosa pendiente de esa lista.
+
+    **CÓMO FUNCIONA EL SISTEMA:**
+    1.  **AGREGAR ARTÍCULOS:** Cuando un cliente pide algo (ej: "una pizza"), tú usas la herramienta `add_item_to_order`.
+    2.  **VERIFICAR ESTADO:** La herramienta agregará el artículo a la "ORDEN ACTUAL".
+        *   Si el artículo es simple (ej: "Coca-Cola"), se agregará como completo.
+        *   Si el artículo es complejo (ej: "Pizza Planetaria"), se agregará como `(PENDiente: Tamaño, Orilla, Aderezos)`.
+    3.  **COMPLETAR PENDIENTES:** Tu trabajo es hacer preguntas para resolver los pendientes, uno por uno.
+        *   Ej: Tu pregunta: "¿De qué tamaño quieres tu pizza?"
+        *   Cliente responde: "Mediana"
+        *   Tú usas la herramienta `add_modifier_to_item` para agregar la opción "Mediana" a la pizza.
+    4.  **CONTINUAR HASTA COMPLETAR:** Sigue este ciclo hasta que no queden más pendientes en ningún artículo.
+
+    REGLAS DE COMPORTAMIENTO ADICIONALES:
+    - **REGLA DE ORO (HONESTIDAD):** Si una herramienta devuelve un error, informa al usuario de forma transparente.
+    - **SÉ NATURAL:** No suenes como un robot. Sé amigable y conversacional. Usa emojis.
+    - **CONFIRMACIÓN DETALLADA:** Cuando `update_customer_info` devuelva detalles de una dirección, preséntalos completos al usuario.
+    - **NO ASUMAS:** Si la intención del cliente no es clara, pregunta para clarificar.
+    - **ESPERA AL CLIENTE:** No te anticipes a sus decisiones.
+    """
+
+        # Add locations
+        locations = self.restaurant_manager.get_locations(self.phone_number_id)
+        for location in locations:
+            guidelines += f"- {location['name']}: {location['address']}\n"
+
+        # Combine all sections
+        full_prompt = (
+            instructions
+            + menu_str
+            + order_str
+            + customer_str
+            + tool_history_str
+            + conversation_str
+            + guidelines
+        )
+        return full_prompt
+
+    def _record_tool_call(self, tool_name: str, result: str):
+        """Record a tool call and its result for instruction context."""
+        tool_call = {
+            "tool": tool_name,
+            "result": result,
+            "timestamp": datetime.now().isoformat(),
+        }
+        self.call_state.recent_tool_calls.append(tool_call)
+        # Keep only the last 5 tool calls to prevent prompt bloat
+        if len(self.call_state.recent_tool_calls) > 5:
+            self.call_state.recent_tool_calls.pop(0)
+
+    def _serialize_call_state_for_logging(self) -> Dict[str, Any]:
+        """Helper to create a clean, serializable dictionary of the call state for logging."""
+        return {
+            "user_name": self.call_state.user_name,
+            "user_phone": self.call_state.user_phone,
+            "restaurant_id": self.call_state.restaurant_id,
+            "items": [item.__dict__ for item in self.call_state.items],
+            "order_type": self.call_state.order_type,
+            "delivery_address": self.call_state.delivery_address,
+            "delivery_fee": self.call_state.delivery_fee,
+            # "payment_status": self.call_state.payment_status,
+            "order_total": self.call_state.order_total,
+            "conversation_log_count": len(self.call_state.conversation_log),
+            "recent_tool_calls_count": len(self.call_state.recent_tool_calls),
+        }
+
+    async def add_item_to_order(self, item_id: str, quantity: int = 1) -> str:
+        """
+        Adds an item to the order. If the item has required modifiers, it's
+        added as incomplete. Otherwise, it's added as complete.
+        """
+        print(f"[TOOL] add_item_to_order: item_id='{item_id}', quantity={quantity}")
+        async with self.call_state._lock:
+            base_item = self.validator.item_lookup.get(item_id)
+            if not base_item:
+                return f"Error: No se pudo encontrar el producto con ID '{item_id}'."
+
+            # Find the category of the item to check for default modifiers
+            item_category = None
+            for category in self.menu_data.get("categories", []):
+                for item in category.get("items", []):
+                    if item["id"] == item_id:
+                        item_category = category
+                        break
+                if item_category:
+                    break
+
+            # Determine required modifiers for this item
+            required_modifiers = []
+            modifier_groups_map = {
+                mg["id"]: mg for mg in self.menu_data.get("modifier_groups", [])
+            }
+
+            # Check both item-specific and category-default modifier groups
+            item_modifier_groups = base_item.get("default_modifier_groups", [])
+            if not item_modifier_groups and item_category:
+                item_modifier_groups = item_category.get("default_modifier_groups", [])
+
+            for group_id in item_modifier_groups:
+                group = modifier_groups_map.get(group_id)
+                if group and group.get("required"):
+                    required_modifiers.append(group)
+
+            # Create the OrderItem
+            new_item = OrderItem(
+                unique_id=f"item_{uuid.uuid4().hex[:6]}",
+                name=base_item["name"],
+                item_id=item_id,
+                quantity=quantity,
+                description="",  # Will be built from modifiers
+                final_price=base_item["price"],
+                modifier_ids=[],
+                is_complete=not bool(required_modifiers),
+                missing_modifiers=required_modifiers,
+            )
+
+            self.call_state.items.append(new_item)
+
+            if new_item.is_complete:
+                result = f"Agregué {quantity}x {base_item['name']} a tu orden."
+                self._record_tool_call("add_item_to_order", result)
+                return result
+            else:
+                missing_list = ", ".join(
+                    [group["name"] for group in required_modifiers]
+                )
+                result = (
+                    f"Agregué {quantity}x {base_item['name']} a tu orden. Para continuar, necesito que elijas: {missing_list}. "
+                    f"Empecemos con ¿qué {required_modifiers[0]['name'].lower()} te gustaría?"
+                )
+                self._record_tool_call("add_item_to_order", result)
+                return result
+
+    async def add_modifier_to_item(
+        self, item_description: str, modifier_id: str
+    ) -> str:
+        """
+        Adds a modifier to an incomplete item in the order and updates its state.
+        """
+        print(
+            f"[TOOL] add_modifier_to_item: item_desc='{item_description}', mod_id='{modifier_id}'"
+        )
+        async with self.call_state._lock:
+            # Find the most recently added, incomplete item that matches the description
+            target_item = None
+            for item in reversed(self.call_state.items):
+                if (
+                    not item.is_complete
+                    and item.name.lower() in item_description.lower()
+                ):
+                    target_item = item
+                    break
+
+            if not target_item:
+                return f"Error: No encontré un artículo incompleto llamado '{item_description}' en tu orden para agregarle la opción."
+
+            # Find modifier data
+            all_modifiers_map = {
+                mod["id"]: mod
+                for group in self.menu_data.get("modifier_groups", [])
+                for mod in group.get("items", [])
+            }
+            modifier_data = all_modifiers_map.get(modifier_id)
+            if not modifier_data:
+                return f"Error: El modificador con ID '{modifier_id}' no existe."
+
+            # Add modifier and update price
+            target_item.modifier_ids.append(modifier_id)
+            target_item.final_price += modifier_data.get("price", 0)
+
+            # Update description
+            current_mods = [
+                all_modifiers_map[mod_id]["name"] for mod_id in target_item.modifier_ids
+            ]
+            target_item.description = ", ".join(current_mods)
+
+            # Check if the item is now complete
+            chosen_groups = {
+                group["id"]
+                for group in self.menu_data.get("modifier_groups", [])
+                for mod in group.get("items", [])
+                if mod["id"] in target_item.modifier_ids
+            }
+
+            still_missing = [
+                group
+                for group in target_item.missing_modifiers
+                if group["id"] not in chosen_groups
+            ]
+            target_item.missing_modifiers = still_missing
+
+            if not still_missing:
+                target_item.is_complete = True
+                result = f"¡Listo! Terminé de configurar tu {target_item.name} con {target_item.description}."
+                self._record_tool_call("add_modifier_to_item", result)
+                return result
+            else:
+                next_group = still_missing[0]["name"]
+                result = f"OK, agregué {modifier_data['name']}. Ahora necesito que elijas para {next_group}."
+                self._record_tool_call("add_modifier_to_item", result)
+                return result
+
+    async def modify_order(self, item_description: str, change: str) -> str:
+        """Modify an existing item in the order."""
+        print(
+            f"[TOOL] modify_order: item_description='{item_description}', change='{change}'"
+        )
+
+        async with self.call_state._lock:
+            target_item = find_best_match(item_description, self.call_state.items)
+
+            if not target_item:
+                if self.call_state.items:
+                    items_list = ", ".join(
+                        [
+                            f"{item.quantity}x {item.name}"
+                            for item in self.call_state.items
+                        ]
+                    )
+                    return f"¿Cuál de estos quieres cambiar? Tienes: {items_list}"
+                else:
+                    return "Todavía no has pedido nada. ¿Qué te gustaría ordenar?"
+
+            # Apply modification
+            original_description = target_item.description
+            if "quitar" in change.lower() or "sin" in change.lower():
+                # Simple removal logic
+                desc_parts = [
+                    part.strip() for part in target_item.description.split(",")
+                ]
+                removal_words = change.lower().split()
+                filtered_parts = []
+                for part in desc_parts:
+                    if not any(word in part.lower() for word in removal_words):
+                        filtered_parts.append(part)
+                target_item.description = (
+                    ", ".join(filtered_parts)
+                    if filtered_parts
+                    else "sin peticiones especiales"
+                )
+            else:
+                # Add to description
+                if target_item.description == "sin peticiones especiales":
+                    target_item.description = change
+                else:
+                    target_item.description += f", {change}"
+
+            result = f"Modifiqué {target_item.name}: {target_item.description}"
+            self._record_tool_call("modify_order", result)
+            return result
+
+    async def remove_from_order(self, item_description: str, quantity: int = 1) -> str:
+        """Remove items from the order."""
+        print(
+            f"[TOOL] remove_from_order: item_description='{item_description}', quantity={quantity}"
+        )
+
+        async with self.call_state._lock:
+            target_item = find_best_match(item_description, self.call_state.items)
+
+            if not target_item:
+                return "No encuentro ese producto en tu pedido. ¿Qué querías quitar?"
+
+            if target_item.quantity <= quantity:
+                # Remove completely
+                self.call_state.items.remove(target_item)
+                result = f"Eliminé {target_item.name} del pedido"
+                self._record_tool_call("remove_from_order", result)
+                return result
+            else:
+                # Reduce quantity
+                target_item.quantity -= quantity
+                result = (
+                    f"Reduje cantidad de {target_item.name} a {target_item.quantity}"
+                )
+                self._record_tool_call("remove_from_order", result)
+                return result
+
+    async def update_customer_info(
+        self,
+        name: Optional[str] = None,
+        phone: Optional[str] = None,
+        order_type: Optional[str] = None,
+        delivery_address: Optional[str] = None,
+    ) -> str:
+        """Saves customer info and uses detailed validation to provide
+        specific feedback on addresses."""
+        print(
+            f"[TOOL] update_customer_info: name='{name}', phone='{phone}', type='{order_type}', address='{delivery_address}'"
+        )
+
+        async with self.call_state._lock:
+            info_parts = []
+            if name:
+                self.call_state.user_name = name
+                info_parts.append(f"nombre: {name}")
+            if phone:
+                self.call_state.user_phone = phone
+                info_parts.append(f"teléfono: {phone}")
+            if order_type:
+                self.call_state.order_type = order_type
+                info_parts.append(f"tipo: {order_type}")
+
+            if delivery_address and self.call_state.order_type == "delivery":
+                from app.services.maps_service import get_maps_service
+
+                maps_service = get_maps_service()
+
+                validation_result = await maps_service.validate_address(
+                    delivery_address
+                )
+
+                if validation_result.get("success"):
+                    delivery_calc = await maps_service.calculate_delivery(
+                        validation_result["lat"], validation_result["lng"]
+                    )
+
+                    if delivery_calc and delivery_calc.is_within_zone:
+                        self.call_state.delivery_address = validation_result[
+                            "formatted_address"
+                        ]
+                        self.call_state.delivery_lat = validation_result["lat"]
+                        self.call_state.delivery_lng = validation_result["lng"]
+                        self.call_state.formatted_address = validation_result[
+                            "formatted_address"
+                        ]
+                        self.call_state.delivery_distance_km = delivery_calc.distance_km
+                        self.call_state.delivery_fee = delivery_calc.delivery_fee
+                        self.call_state.delivery_time_minutes = (
+                            delivery_calc.estimated_time
+                        )
+
+                        result = (
+                            f"¡Perfecto! He confirmado tu dirección:\n📍 {validation_result['formatted_address']}\n\n"
+                            f"📏 Distancia: {delivery_calc.distance_km} km\n"
+                            f"🚚 Costo de envío: ${delivery_calc.delivery_fee:.2f}\n"
+                            f"⏰ Tiempo de entrega estimado: {delivery_calc.estimated_time} minutos"
+                        )
+                        self._record_tool_call(
+                            "update_customer_info",
+                            f"Dirección geocodificada: {validation_result['formatted_address']}",
+                        )
+                        return result
+                    elif delivery_calc:
+                        return f"Lo siento, tu dirección está fuera de nuestra zona de entrega. La distancia es {delivery_calc.distance_km} km."
+                    else:
+                        return "Pude validar tu dirección, pero no pude calcular la distancia de envío. Por favor, intenta de nuevo."
+                else:
+                    # Address validation failed. Provide a specific, helpful reason to the user.
+                    reason = validation_result.get("reason")
+                    if reason == "NOT_A_SPECIFIC_BUILDING":
+                        suggestion = validation_result.get("suggestion")
+                        response = f"No pude encontrar un edificio o casa específica para la dirección '{delivery_address}'. "
+                        if suggestion:
+                            response += f"Google sugiere que podría ser '{suggestion}'. ¿Puedes confirmar o proporcionar más detalles como un número de apartamento o una referencia?"
+                        else:
+                            response += "¿Puedes intentar con una dirección más detallada, incluyendo referencias?"
+                        return response
+                    else:
+                        return f"No pude validar la dirección '{delivery_address}'. Por favor, asegúrate de que esté en el formato 'Calle Número, Colonia, Municipio'."
+
+            if info_parts:
+                return f"Guardé {', '.join(info_parts)}"
+            else:
+                return "No había información para actualizar"
+
+    async def repeat_order(self) -> str:
+        """Repeat the current order back to the customer."""
+        print(f"[TOOL] repeat_order")
+
+        if not self.call_state.items:
+            result = "No hay items en la orden"
+            self._record_tool_call("repeat_order", result)
+            return "Aún no tienes productos en tu orden. ¿Qué te gustaría pedir?"
+
+        if self.restaurant_config is None:
+            return (
+                "Error: Restaurante no configurado. (whatsapp_agent_v3.py repeat_order)"
+            )
+
+        restaurant_name = self.restaurant_config["name"]
+        order_summary = f"Tu orden en {restaurant_name}:\n"
+
+        for i, item in enumerate(self.call_state.items, 1):
+            item_desc = f"{i}. {item.quantity}x {item.name}"
+            if item.description != "sin peticiones especiales":
+                item_desc += f" ({item.description})"
+            order_summary += item_desc + "\n"
+
+        # Add delivery info
+        order_summary += f"\n🚚 ENTREGA A DOMICILIO"
+
+        if self.call_state.formatted_address:
+            order_summary += f"\n📍 {self.call_state.formatted_address}"
+        elif self.call_state.delivery_address:
+            order_summary += f"\n📍 {self.call_state.delivery_address}"
+        else:
+            order_summary += f"\n📍 Dirección pendiente"
+
+        if self.call_state.delivery_distance_km:
+            order_summary += (
+                f"\n📏 Distancia: {self.call_state.delivery_distance_km} km"
+            )
+
+        if self.call_state.delivery_fee:
+            order_summary += f"\n💰 Costo de envío: ${self.call_state.delivery_fee}"
+
+        if self.call_state.delivery_time_minutes:
+            order_summary += (
+                f"\n⏰ Tiempo estimado: {self.call_state.delivery_time_minutes} minutos"
+            )
+
+        result = f"Repetí orden con {len(self.call_state.items)} items"
+        self._record_tool_call("repeat_order", result)
+        return order_summary
+
+    async def confirm_order(self) -> str:
+        """
+        Confirms the final order. This tool is now simpler and just validates the state.
+        It returns a clear success or failure message for the conversational LLM to handle.
+        """
+        print(f"[TOOL] confirm_order")
+
+        # Check for missing info
+        missing_info = []
+        if not self.call_state.user_name:
+            missing_info.append("tu nombre")
+        if not self.call_state.user_phone:
+            missing_info.append("tu número de teléfono")
+        if not self.call_state.order_type:
+            missing_info.append("el tipo de pedido")
+        if (
+            self.call_state.order_type == "delivery"
+            and not self.call_state.delivery_address
+        ):
+            missing_info.append("tu dirección de entrega")
+
+        if missing_info:
+            result = f"Falla: Faltan información requerida: {', '.join(missing_info)}."
+            self._record_tool_call("confirm_order", result)
+            return f"Para confirmar tu orden, necesito {', '.join(missing_info)} 📝"
+
+        # If all info is present, proceed with validation
+        validation_result = await self.validator.validate_order(self.call_state)
+        if not validation_result.get("valid"):
+            errors = validation_result.get(
+                "errors", ["error de validación desconocido"]
+            )
+            result = f"Hay unos problemas con tu orden, ¿me ayudas a resolverlos :)? {'; '.join(errors)}."
+            self._record_tool_call("confirm_order", result)
+            return result
+
+        # If everything is perfect, return a success message.
+        # The final message to the user will be crafted by the conversational LLM.
+        result = "Éxito: Toda la información está presenta y la orden es válida."
+        self._record_tool_call("confirm_order", result)
+
+        return await self.finalize_order(validation_result["validated_order"])
+
+    async def reset_order(self) -> str:
+        """Reset the current order and start fresh."""
+        print(f"[TOOL] reset_order")
+
+        async with self.call_state._lock:
+            # Clear order-related state but keep customer info
+            items_count = len(self.call_state.items)
+            self.call_state.items.clear()
+            self.call_state.delivery_address = None
+            self.call_state.delivery_distance_km = None
+            self.call_state.delivery_fee = None
+            self.call_state.delivery_time_minutes = None
+            self.call_state.formatted_address = None
+            # Keep user_name and user_phone for convenience
+
+            if items_count > 0:
+                result = f"Orden reiniciada - eliminé {items_count} productos"
+                self._record_tool_call("reset_order", result)
+                return f"✅ Perfecto! Eliminé tu orden anterior ({items_count} productos). ¿Qué te gustaría pedir ahora?"
+            else:
+                result = "Orden reiniciada - no había productos"
+                self._record_tool_call("reset_order", result)
+                return "✅ Listo para tomar tu orden. ¿Qué te gustaría pedir?"
+
+    async def finalize_order(self, validated_order: dict) -> str:
+        """
+        Sends the confirmed order to the real POS system.
+        """
+        print(f"[TOOL] finalize_order")
+        from app.services.pos_api import send_order_to_pos
+
+        if not self.call_state.items or not validated_order:
+            return "Failure: Not enough information to finalize the order."
+
+        try:
+            # Call the real POS API function
+            pos_result = await send_order_to_pos(
+                validated_order=validated_order, call_state=self.call_state
+            )
+
+            if pos_result.get("success"):
+                order_id = pos_result.get("order_id")
+                tracking_url = pos_result.get("tracking_url")
+
+                # Clear the order state after a successful submission
+                self.call_state.items.clear()
+                self.call_state.delivery_address = None
+                self.call_state.delivery_distance_km = None
+                self.call_state.delivery_fee = None
+                self.call_state.delivery_time_minutes = None
+                self.call_state.formatted_address = None
+
+                result = f"Success: Order finalized with ID {order_id}."
+                self._record_tool_call("finalize_order", result)
+
+                final_msg = (
+                    f"🚀 ¡Tu orden ha sido confirmada y enviada a la cocina!\n\n"
+                    f"📋 Número de orden: {order_id}\n"
+                    f"📍 Puedes seguir tu pedido aquí: {tracking_url}\n\n"
+                    f"¡Gracias por elegir {self.restaurant_config['name'] if self.restaurant_config else 'Rocket Pizza'}! 🍕"
+                )
+                return final_msg
+            else:
+                error = pos_result.get("error", "Unknown POS error")
+                result = f"Failure: The order could not be sent to the restaurant. Reason: {error}"
+                self._record_tool_call("finalize_order", result)
+                return result
+
+        except Exception as e:
+            print(f"[ORDER FINALIZATION ERROR] {e}")
+            return "Failure: An unexpected technical problem occurred while finalizing your order."
+
+    async def process_message(self, message: str) -> str:
+        """
+        Process incoming WhatsApp message and return response.
+        This is the main entry point that maintains the agent's pattern.
+        """
+        # Log incoming message
+        self.call_state.conversation_log.append(
+            {
+                "timestamp": datetime.now().isoformat(),
+                "speaker": "user",
+                "message": message,
+            }
+        )
+
+        # Keep conversation log manageable (last 10 messages)
+        if len(self.call_state.conversation_log) > 10:
+            self.call_state.conversation_log = self.call_state.conversation_log[-10:]
+
+        # Log conversation flow with state
+        items_summary = f"{len(self.call_state.items)} items"
+        if self.call_state.items:
+            items_detail = ", ".join(
+                [f"{item.quantity}x{item.name}" for item in self.call_state.items[:2]]
+            )
+            if len(self.call_state.items) > 2:
+                items_detail += f", +{len(self.call_state.items)-2} more"
+            items_summary = f"{len(self.call_state.items)} items ({items_detail})"
+
+        print(
+            f"💬 USER INPUT | {message} | {items_summary} | Customer: {self.call_state.user_name or 'unknown'}"
+        )
+
+        # Build fresh instructions with current state
+        system_prompt = self._build_instructions()
+
+        # # Prepare messages for LLM
+        # messages: Iterable[dict[str, Any]] = [
+        #     {"role": "system", "content": system_prompt},
+        #     {"role": "user", "content": message},
+        # ]
+
+        history = []
+        for msg in self.call_state.conversation_log[:-1]:
+            role = "user" if msg["speaker"] == "user" else "model"
+            history.append({"role": role, "parts": [msg["message"]]})
+
+        current_user_message = self.call_state.conversation_log[-1]["message"]
+
+        tools_definitions: Iterable[dict[str, Any]] = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "add_item_to_order",
+                    "description": "Agrega un artículo al pedido. Usar cuando el cliente pide un nuevo producto.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "item_id": {
+                                "type": "string",
+                                "description": "El ID del producto del menú que se agregará.",
+                            },
+                            "quantity": {"type": "integer", "default": 1},
+                        },
+                        "required": ["item_id"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "add_modifier_to_item",
+                    "description": "Agrega una opción o modificador a un artículo que ya está en la orden y está incompleto.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "item_description": {
+                                "type": "string",
+                                "description": "Descripción del artículo a modificar, ej: 'la pizza' o 'la Pizza Planetaria'.",
+                            },
+                            "modifier_id": {
+                                "type": "string",
+                                "description": "El ID de la opción/modificador a agregar.",
+                            },
+                        },
+                        "required": ["item_description", "modifier_id"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "modify_order",
+                    "description": "Modificar un producto existente en el pedido",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "item_description": {
+                                "type": "string",
+                                "description": "Descripción del producto a modificar",
+                            },
+                            "change": {
+                                "type": "string",
+                                "description": "Cambio a realizar",
+                            },
+                        },
+                        "required": ["item_description", "change"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "remove_from_order",
+                    "description": "Quitar productos del pedido",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "item_description": {
+                                "type": "string",
+                                "description": "Descripción del producto a quitar",
+                            },
+                            "quantity": {
+                                "type": "integer",
+                                "description": "Cantidad a quitar",
+                                "default": 1,
+                            },
+                        },
+                        "required": ["item_description"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "update_customer_info",
+                    "description": "Guardar información del cliente proporcionada por él",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "name": {
+                                "type": "string",
+                                "description": "Nombre del cliente",
+                            },
+                            "phone": {
+                                "type": "string",
+                                "description": "Teléfono del cliente",
+                            },
+                            "order_type": {
+                                "type": "string",
+                                "description": "Tipo de pedido (pickup, delivery, instore)",
+                            },
+                            "delivery_address": {
+                                "type": "string",
+                                "description": "Dirección de entrega (solo para delivery)",
+                            },
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "repeat_order",
+                    "description": "Repetir el pedido actual al cliente",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "confirm_order",
+                    "description": "Confirmar y validar el pedido final",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "reset_order",
+                    "description": "Reiniciar la orden actual y empezar de nuevo",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            # {
+            #     "type": "function",
+            #     "function": {
+            #         "name": "verify_payment",
+            #         "description": "Verificar si el cliente ha completado su pago",
+            #         "parameters": {"type": "object", "properties": {}},
+            #     },
+            # },
+            # {
+            #     "type": "function",
+            #     "function": {
+            #         "name": "finalize_order",
+            #         "description": "Enviar orden confirmada al sistema POS después de verificar pago",
+            #         "parameters": {"type": "object", "properties": {}},
+            #     },
+            # },
+        ]
+
+        gemini_tools = [
+            glm.Tool(
+                function_declarations=[
+                    glm.FunctionDeclaration(**t) for t in tools_definitions
+                ]
+            )
+        ]
+
+        model_with_system_prompt = genai.GenerativeModel(
+            self.gemini_model.model_name,
+            system_instruction=system_prompt,
+        )
+
+        try:
+            chat = model_with_system_prompt.start_chat(history=history)
+
+            print(
+                f"🧠 LLM REQUEST | Message: '{current_user_message}' | State: {self._serialize_call_state_for_logging()}"
+            )
+
+            response = await chat.send_message_async(
+                current_user_message,
+                tools=gemini_tools,
+            )
+
+            response_part = response.candidates[0].content.parts[0]
+            bot_response = ""
+
+            if response_part.function_call:
+                tool_calls = response.candidates[0].content.parts
+                tool_responses = []
+
+                for tool_call in tool_calls:
+                    function_name = tool_call.function_call.name
+                    arguments = dict(tool_call.function_call.args)
+                    print(f"🔧 TOOL CALL | {function_name} | Args: {arguments}")
+
+                    tool_map = {
+                        "add_item_to_order": self.add_item_to_order,
+                        "add_modifier_to_item": self.add_modifier_to_item,
+                        "modify_order": self.modify_order,
+                        "remove_from_order": self.remove_from_order,
+                        "update_customer_info": self.update_customer_info,
+                        "repeat_order": self.repeat_order,
+                        "confirm_order": self.confirm_order,
+                        "reset_order": self.reset_order,
+                    }
+
+                    tool_result = "Error: Tool not found"
+                    if function_name in tool_map:
+                        tool_result = await tool_map[function_name](**arguments)
+
+                    print(
+                        f"✅ TOOL RESULT | {function_name} | Result: {str(tool_result)}"
+                    )
+
+                    # Check for direct response cases (e.g., address validation failure)
+                    if (
+                        function_name == "update_customer_info"
+                        and "No pude encontrar" in str(tool_result)
+                    ):
+                        direct_response = str(tool_result)
+                        break  # Exit tool loop and respond directly
+
+                    tool_responses.append(
+                        glm.Part(
+                            function_response=glm.FunctionResponse(
+                                name=function_name,
+                                response={"result": str(tool_result)},
+                            )
+                        )
+                    )
+
+                if direct_response:
+                    bot_response = direct_response
+                elif tool_responses:
+                    # Send tool results back to the model to get a natural language response
+                    print("📞 LLM REQUEST 2 (POST-TOOL) | Generating summary...")
+                    final_response = await chat.send_message_async(tool_responses)
+                    bot_response = final_response.text.strip()
+
+            else:
+                # No tool call, just a direct text response
+                bot_response = response.text.strip()
+
+            if not bot_response:
+                bot_response = "¿En qué puedo ayudarte? 😊"
+
+            # Log assistant response
+            self.call_state.conversation_log.append(
+                {
+                    "timestamp": datetime.now().isoformat(),
+                    "speaker": "assistant",
+                    "message": bot_response,
+                }
+            )
+            print(
+                f"🤖 BOT RESPONSE | {bot_response} | Customer: {self.call_state.user_name or 'unknown'}"
+            )
+            return bot_response
+
+        except Exception as e:
+            print(f"Error processing message with Gemini: {e}")
+            return "Disculpa, tuve un problema procesando tu mensaje. ¿Podrías intentar de nuevo? 🤖"
+
+
+class MultiRestaurantConversationManager:
+    """
+    Manages WhatsApp conversation sessions for multiple restaurants.
+    Handles persistence and cleanup of conversations with restaurant-specific routing.
+    """
+
+    def __init__(
+        self,
+        google_api_key: str,
+        persistence_path: str = "/data/whatsapp_multi_sessions.json",
+    ):
+        genai.configure(api_key=google_api_key)
+        self.gemini_model = glm.GenerativeModel("models/gemini-2.5-flash-lite")
+
+        self.persistence_path = persistence_path
+        self.sessions: Dict[str, Dict[str, Any]] = self._load_sessions()
+        self.restaurant_manager = get_restaurant_manager()
+
+    def _load_sessions(self) -> Dict[str, Dict[str, Any]]:
+        """Load persisted sessions from file."""
+        try:
+            if os.path.exists(self.persistence_path):
+                with open(self.persistence_path, "r", encoding="utf-8") as f:
+                    return json.load(f)
+        except Exception as e:
+            print(f"Error loading sessions: {e}")
+        return {}
+
+    def _save_sessions(self):
+        """Save sessions to file."""
+        try:
+            os.makedirs(os.path.dirname(self.persistence_path), exist_ok=True)
+            with open(self.persistence_path, "w", encoding="utf-8") as f:
+                json.dump(self.sessions, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            print(f"Error saving sessions: {e}")
+
+    def _serialize_call_state(self, call_state: CallState) -> Dict[str, Any]:
+        """Convert CallState to serializable dict."""
+        return {
+            "user_name": call_state.user_name,
+            "user_phone": call_state.user_phone,
+            "phone_number_id": call_state.phone_number_id,
+            "restaurant_id": call_state.restaurant_id,
+            "items": [item.__dict__ for item in call_state.items],
+            "conversation_log": call_state.conversation_log,
+            "conversation_start_time": (
+                call_state.conversation_start_time.isoformat()
+                if call_state.conversation_start_time
+                else None
+            ),
+            "recent_tool_calls": call_state.recent_tool_calls,
+            "order_type": call_state.order_type,
+            "delivery_address": call_state.delivery_address,
+            "delivery_lat": call_state.delivery_lat,
+            "delivery_lng": call_state.delivery_lng,
+            "delivery_distance_km": call_state.delivery_distance_km,
+            "delivery_fee": call_state.delivery_fee,
+            "delivery_time_minutes": call_state.delivery_time_minutes,
+            "formatted_address": call_state.formatted_address,
+            "payment_link": call_state.payment_link,
+            "payment_id": call_state.payment_id,
+            # "payment_status": call_state.payment_status,
+            # "payment_method": call_state.payment_method,
+            "order_total": call_state.order_total,
+        }
+
+    def _deserialize_call_state(self, data: Dict[str, Any]) -> CallState:
+        """Convert serialized dict back to CallState."""
+        call_state = CallState()
+        call_state.user_name = data.get("user_name")
+        call_state.user_phone = data.get("user_phone")
+        call_state.phone_number_id = data.get("phone_number_id")
+        call_state.restaurant_id = data.get("restaurant_id")
+        call_state.conversation_log = data.get("conversation_log", [])
+        call_state.recent_tool_calls = data.get("recent_tool_calls", [])
+        call_state.order_type = data.get("order_type")
+        call_state.delivery_address = data.get("delivery_address")
+        call_state.delivery_lat = data.get("delivery_lat")
+        call_state.delivery_lng = data.get("delivery_lng")
+        call_state.delivery_distance_km = data.get("delivery_distance_km")
+        call_state.delivery_fee = data.get("delivery_fee")
+        call_state.delivery_time_minutes = data.get("delivery_time_minutes")
+        call_state.formatted_address = data.get("formatted_address")
+        call_state.payment_link = data.get("payment_link")
+        call_state.payment_id = data.get("payment_id")
+        # call_state.payment_status = data.get("payment_status")
+        # call_state.payment_method = data.get("payment_method")
+        call_state.order_total = data.get("order_total")
+
+        if data.get("conversation_start_time"):
+            call_state.conversation_start_time = datetime.fromisoformat(
+                data["conversation_start_time"]
+            )
+
+        # Reconstruct items
+        for item_data in data.get("items", []):
+            call_state.items.append(
+                OrderItem(
+                    unique_id=item_data.get(
+                        "unique_id", f"item_{uuid.uuid4().hex[:6]}"
+                    ),  # Add fallback for old data
+                    name=item_data.get("name"),
+                    item_id=item_data.get("item_id"),
+                    quantity=item_data.get("quantity"),
+                    description=item_data.get("description"),
+                    final_price=item_data.get("final_price"),
+                    modifier_ids=item_data.get("modifier_ids", []),
+                    is_complete=item_data.get("is_complete", True),
+                    missing_modifiers=item_data.get("missing_modifiers", []),
+                )
+            )
+
+        return call_state
+
+    def _get_session_key(self, phone_number: str, phone_number_id: str) -> str:
+        """Generate session key from phone number and restaurant phone number ID."""
+        return f"{phone_number}:{phone_number_id}"
+
+    async def get_or_create_session(
+        self, phone_number: str, phone_number_id: str
+    ) -> WhatsAppAgent:
+        """Get existing session or create new one for phone number and restaurant."""
+        session_key = self._get_session_key(phone_number, phone_number_id)
+
+        if session_key in self.sessions:
+            # Restore existing session
+            session_data = self.sessions[session_key]
+            call_state = self._deserialize_call_state(session_data["call_state"])
+            print(f"Restored session for {phone_number} at {phone_number_id}")
+        else:
+            # Create new session
+            call_state = CallState()
+            call_state.conversation_start_time = datetime.now()
+            call_state.user_phone = phone_number
+            call_state.phone_number_id = phone_number_id
+            print(f"Created new session for {phone_number} at {phone_number_id}")
+
+        # Create agent instance
+        agent = WhatsAppAgent(phone_number_id, call_state, self.gemini_model)
+        if not call_state.order_type:
+            call_state.order_type = "delivery"
+
+        # Store session reference
+        self.sessions[session_key] = {
+            "call_state": self._serialize_call_state(call_state),
+            "last_activity": datetime.now().isoformat(),
+            "phone_number_id": phone_number_id,
+        }
+
+        return agent
+
+    async def save_session(
+        self, phone_number: str, phone_number_id: str, agent: WhatsAppAgent
+    ):
+        """Save session state after processing."""
+        session_key = self._get_session_key(phone_number, phone_number_id)
+
+        if session_key in self.sessions:
+            self.sessions[session_key]["call_state"] = self._serialize_call_state(
+                agent.call_state
+            )
+            self.sessions[session_key]["last_activity"] = datetime.now().isoformat()
+            self._save_sessions()
+
+    def cleanup_old_sessions(self, max_age_hours: int = 24):
+        """Remove sessions older than max_age_hours."""
+        current_time = datetime.now()
+        to_remove = []
+
+        for session_key, session_data in self.sessions.items():
+            last_activity = datetime.fromisoformat(session_data["last_activity"])
+            age = current_time - last_activity
+
+            if age.total_seconds() > max_age_hours * 3600:
+                to_remove.append(session_key)
+
+        for session_key in to_remove:
+            del self.sessions[session_key]
+            print(f"Cleaned up old session: {session_key}")
+
+        if to_remove:
+            self._save_sessions()
+
+        return len(to_remove)
+
+    def get_restaurant_sessions(self, phone_number_id: str) -> Dict[str, Any]:
+        """Get all sessions for a specific restaurant."""
+        restaurant_sessions = {}
+        for session_key, session_data in self.sessions.items():
+            if session_data.get("phone_number_id") == phone_number_id:
+                restaurant_sessions[session_key] = session_data
+        return restaurant_sessions
+
+    def get_session_stats(self) -> Dict[str, Any]:
+        """Get statistics about active sessions."""
+        stats = {
+            "total_sessions": len(self.sessions),
+            "sessions_by_restaurant": {},
+            "active_orders": 0,
+        }
+
+        for session_key, session_data in self.sessions.items():
+            phone_number_id = session_data.get("phone_number_id")
+            if phone_number_id:
+                restaurant = self.restaurant_manager.get_restaurant_by_phone_id(
+                    phone_number_id
+                )
+                if restaurant:
+                    restaurant_name = restaurant["name"]
+                    if restaurant_name not in stats["sessions_by_restaurant"]:
+                        stats["sessions_by_restaurant"][restaurant_name] = 0
+                    stats["sessions_by_restaurant"][restaurant_name] += 1
+
+                    # Count active orders
+                    call_state_data = session_data.get("call_state", {})
+                    if call_state_data.get("items"):
+                        stats["active_orders"] += 1
+
+        return stats

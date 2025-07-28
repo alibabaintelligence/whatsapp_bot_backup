@@ -1,0 +1,169 @@
+{
+  "restaurant_name": "Domino's",
+  "categories": [
+    {
+      "name": "Pizzas Medianas",
+      "items": [
+        {
+          "id": "pizza_mediana_pepperoni",
+          "name": "Pizza Mediana Pepperoni",
+          "price": 149
+        },
+        {
+          "id": "pizza_mediana_hawaiana",
+          "name": "Pizza Mediana Hawaiana",
+          "price": 159
+        },
+        {
+          "id": "pizza_mediana_mexicana",
+          "name": "Pizza Mediana Mexicana",
+          "price": 169
+        },
+        {
+          "id": "pizza_mediana_suprema",
+          "name": "Pizza Mediana Suprema",
+          "price": 179
+        },
+        {
+          "id": "pizza_mediana_vegetariana",
+          "name": "Pizza Mediana Vegetariana",
+          "price": 155
+        }
+      ]
+    },
+    {
+      "name": "Pizzas Grandes",
+      "items": [
+        {
+          "id": "pizza_grande_pepperoni",
+          "name": "Pizza Grande Pepperoni",
+          "price": 199
+        },
+        {
+          "id": "pizza_grande_hawaiana",
+          "name": "Pizza Grande Hawaiana",
+          "price": 209
+        },
+        {
+          "id": "pizza_grande_mexicana",
+          "name": "Pizza Grande Mexicana",
+          "price": 229
+        },
+        {
+          "id": "pizza_grande_suprema",
+          "name": "Pizza Grande Suprema",
+          "price": 249
+        },
+        {
+          "id": "pizza_grande_vegetariana",
+          "name": "Pizza Grande Vegetariana",
+          "price": 205
+        }
+      ]
+    },
+    {
+      "name": "Especialidades",
+      "items": [
+        {
+          "id": "pizza_bbq_chicken",
+          "name": "Pizza BBQ Chicken",
+          "price": 189
+        },
+        {
+          "id": "pizza_buffalo_chicken",
+          "name": "Pizza Buffalo Chicken",
+          "price": 189
+        },
+        {
+          "id": "pizza_meat_lovers",
+          "name": "Pizza Meat Lovers",
+          "price": 219
+        },
+        {
+          "id": "pizza_veggie_supreme",
+          "name": "Pizza Veggie Supreme",
+          "price": 195
+        }
+      ]
+    },
+    {
+      "name": "Complementos",
+      "items": [
+        {
+          "id": "alitas_boneless_8pzas",
+          "name": "Alitas Boneless 8 pzas",
+          "price": 89
+        },
+        {
+          "id": "pan_ajo_6pzas",
+          "name": "Pan de Ajo 6 pzas",
+          "price": 55
+        },
+        {
+          "id": "pasta_alfredo",
+          "name": "Pasta Alfredo",
+          "price": 75
+        },
+        {
+          "id": "ensalada_caesar",
+          "name": "Ensalada Caesar",
+          "price": 65
+        }
+      ]
+    },
+    {
+      "name": "Bebidas",
+      "items": [
+        {
+          "id": "coca_cola_355ml",
+          "name": "Coca-Cola 355ml",
+          "price": 20
+        },
+        {
+          "id": "coca_cola_600ml",
+          "name": "Coca-Cola 600ml",
+          "price": 28
+        },
+        {
+          "id": "agua_natural",
+          "name": "Agua Natural",
+          "price": 15
+        },
+        {
+          "id": "jugo_naranja",
+          "name": "Jugo de Naranja",
+          "price": 22
+        }
+      ]
+    },
+    {
+      "name": "Postres",
+      "items": [
+        {
+          "id": "lava_cake",
+          "name": "Lava Cake",
+          "price": 45
+        },
+        {
+          "id": "cinnamon_bread",
+          "name": "Cinnamon Bread",
+          "price": 40
+        },
+        {
+          "id": "helado_vainilla",
+          "name": "Helado de Vainilla",
+          "price": 25
+        }
+      ]
+    }
+  ],
+  "modifiers": {
+    "extra_queso": "Extra Queso",
+    "sin_cebolla": "Sin Cebolla",
+    "extra_pepperoni": "Extra Pepperoni",
+    "masa_delgada": "Masa Delgada",
+    "masa_gruesa": "Masa Gruesa",
+    "sin_pimientos": "Sin Pimientos",
+    "extra_salsa": "Extra Salsa"
+  }
+}

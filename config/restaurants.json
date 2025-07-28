@@ -1,0 +1,25 @@
+{
+  "restaurants": {
+    "569247016266969": {
+      "id": "rocket_pizza",
+      "name": "Rocket Pizza Co",
+      "phone_number_id": "569247016266969",
+      "pide_directo_store_id": "38981f83-853c-4193-a3c2-97f05582e0ad",
+      "menu_file": "rocket_pizza_menu.json",
+      "supported_order_types": ["delivery"],
+      "delivery_zones": ["Monterrey", "San Pedro", "Santa Catarina"],
+      "locations": [
+        {
+          "id": "rocket_brisas",
+          "name": "Rocket Pizza Brisas",
+          "address": "Plaza Las Brisas, Av. Lázaro Cárdenas #1111",
+          "phone": "+52 81 8103 1060"
+        }
+      ],
+      "brand_voice": "Energético y juvenil, uso de jerga mexicana casual",
+      "greeting_style": "¡Hola! 🚀 Bienvenido a Rocket Pizza Co. Estamos listos para llevar tu pizza favorita directo a tu puerta.",
+      "order_saving_method": "rocket_pizza_pos",
+      "delivery_time": "30-45 minutos"
+    }
+  }
+}

@@ -1,13 +1,18 @@
-fastapi==0.104.1
-uvicorn==0.23.2
-sqlalchemy==2.0.21
-python-dotenv==1.0.0
-requests==2.31.0
-groq==0.4.1
-pydantic==2.5.0
-python-multipart==0.0.6
-alembic==1.12.0
+fastapi
+uvicorn
+sqlalchemy
+python-dotenv
+requests
+groq
+pydantic
+python-multipart
+alembic
 
 # New dependencies for VAPI architecture
-httpx==0.25.2
-firebase-admin==6.2.0
+httpx
+firebase-admin
+
+rapidfuzz
+aiohttp
+
+google-genai
