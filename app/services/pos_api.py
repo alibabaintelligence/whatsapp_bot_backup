@@ -114,13 +114,33 @@ async def send_order_to_pos(
         return {"success": False, "error": "API credentials not configured."}
 
     # 1. Format the items into a readable string for the driver instructions.
-    items_list = [f"{item['quantity']}x {item['item_name']}" for item in validated_order.get('items', [])]
+    items_list = []
+    for item in validated_order.get('items', []):
+        # Use the formatted description from the validator if available
+        if 'formatted_description' in item and item['formatted_description']:
+            items_list.append(f"{item['quantity']}x {item['item_name']} ({item['formatted_description']})")
+        else:
+            # Fallback to old method
+            matching_item = next((i for i in call_state.items if i.item_id == item['item_id']), None)
+            if matching_item and matching_item.description:
+                items_list.append(f"{item['quantity']}x {item['item_name']} ({matching_item.description})")
+            else:
+                items_list.append(f"{item['quantity']}x {item['item_name']}")
     driver_instructions = "Pedido: " + ", ".join(items_list)
 
     # 2. Calculate the final total cost.
+    # Note: POS API adds delivery fee automatically, so we only send the items total
     order_total = validated_order.get('total', 0)
-    if getattr(call_state, "delivery_fee", None):
-        order_total += call_state.delivery_fee
+    
+    # Log order details for debugging
+    print(f"📦 [POS API] Order Details:")
+    print(f"  - Items Total: ${order_total}")
+    print(f"  - Delivery Fee (NOT included): ${getattr(call_state, 'delivery_fee', 0)}")
+    print(f"  - Items:")
+    for item in validated_order.get('items', []):
+        print(f"    * {item['quantity']}x {item['item_name']} - ${item['price']}")
+        if 'formatted_description' in item:
+            print(f"      Modifiers: {item['formatted_description']}")
 
     # 3. Generate a unique external ID for tracking.
     external_order_id = f"RIKOMX-{call_state.user_phone}-{int(datetime.now().timestamp())}"

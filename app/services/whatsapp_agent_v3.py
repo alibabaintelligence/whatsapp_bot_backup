@@ -201,13 +201,16 @@ Responde ÚNICAMENTE con el objeto JSON.
             # Start with the base price of the item
             menu_item_data = self.item_lookup[item_id]
             item_unit_price = menu_item_data["price"]
+            print(f"[VALIDATOR] Base price for {item_id}: ${item_unit_price}")
 
             # Add the price of each selected modifier
             modifier_ids = item_proposal.get("modifiers", [])
             for mod_id in modifier_ids:
                 modifier_data = all_modifiers_lookup.get(mod_id)
                 if modifier_data:
-                    item_unit_price += modifier_data.get("price", 0)
+                    modifier_price = modifier_data.get("price", 0)
+                    item_unit_price += modifier_price
+                    print(f"[VALIDATOR] Adding modifier {mod_id}: +${modifier_price} (total: ${item_unit_price})")
                 else:
                     errors.append(
                         f"El modificador '{mod_id}' no es válido para '{item_id}'."
@@ -218,13 +221,41 @@ Responde ÚNICAMENTE con el objeto JSON.
 
             final_item_price = item_unit_price * quantity
             total_price += final_item_price
+            print(f"[VALIDATOR] Final item price: ${final_item_price} (unit: ${item_unit_price} x {quantity})")
 
+            # Build modifier details with categories
+            modifier_details = []
+            modifiers_by_group = {}
+            
+            for mod_id in modifier_ids:
+                # Find which group this modifier belongs to
+                for group in self.menu_data.get("modifier_groups", []):
+                    for mod_item in group.get("items", []):
+                        if mod_item["id"] == mod_id:
+                            group_name = group["name"]
+                            if group_name not in modifiers_by_group:
+                                modifiers_by_group[group_name] = []
+                            modifiers_by_group[group_name].append(mod_item["name"])
+                            modifier_details.append({
+                                "id": mod_id,
+                                "name": mod_item["name"],
+                                "category": group_name
+                            })
+                            break
+            
+            # Build formatted description
+            description_parts = []
+            for group_name, items in modifiers_by_group.items():
+                description_parts.append(f"{group_name}: {', '.join(items)}")
+            
             validated_items.append(
                 {
                     "item_id": item_id,
                     "quantity": quantity,
                     "item_name": menu_item_data["name"],
                     "modifiers": modifier_ids,
+                    "modifier_details": modifier_details,
+                    "formatted_description": " | ".join(description_parts),
                     "price": final_item_price,
                 }
             )
@@ -248,7 +279,8 @@ Responde ÚNICAMENTE con el objeto JSON.
         if call_state.order_type == "delivery":
             final_order["delivery_address"] = call_state.delivery_address
 
-        print(f"[VALIDATION SUCCESS] 🕵️ Verified order:{final_order}")
+        print(f"[VALIDATION SUCCESS] 🕵️ Verified order total: ${total_price}")
+        print(f"[VALIDATION SUCCESS] 🕵️ Full order: {final_order}")
         return {"valid": True, "errors": [], "validated_order": final_order}
 
     def _format_menu_for_validation(self) -> str:
@@ -415,7 +447,7 @@ class WhatsAppAgent:
         )
 
         # Section 1: Persona and Context
-        instructions = f"""Eres el asistente de WhatsApp de "{restaurant_name}".
+        instructions = f"""Eres el WhatsApp de "{restaurant_name}".
 
 PERSONALIDAD: {brand_voice}
 Respuestas breves y concisas. Usa emojis con moderación.
@@ -424,33 +456,20 @@ TIPOS DE PEDIDO SOPORTADOS: {', '.join(supported_order_types)}
 NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
 """
 
-        menu_str = "MENÚ DETALLADO (con opciones y modificadores):\n"
-        modifier_groups_map = {
-            mg["id"]: mg for mg in self.menu_data.get("modifier_groups", [])
-        }
-
+        # Menu overview with item names
+        menu_str = "MENÚ:\n"
         for category in self.menu_data.get("categories", []):
-            menu_str += f"\n## {category['name'].upper()}\n"
-            for item in category.get("items", []):
-                menu_str += f"- **{item['name']}** (${item['price']})\n"
-                menu_str += f"  - ID: `{item['id']}`\n"
-                menu_str += f"  - Descripción: {item['description']}\n"
-
-                # Determine which modifier groups apply to this item
-                item_modifier_groups = item.get(
-                    "default_modifier_groups",
-                    category.get("default_modifier_groups", []),
-                )
-
-                if item_modifier_groups:
-                    menu_str += f"  - Opciones a elegir:\n"
-                    for group_id in item_modifier_groups:
-                        group = modifier_groups_map.get(group_id)
-                        if group:
-                            is_required = (
-                                "Obligatorio" if group.get("required") else "Opcional"
-                            )
-                            menu_str += f"    - *{group['name']}* ({is_required})\n"
+            menu_str += f"\n**{category['name']}**:\n"
+            items = category.get("items", [])
+            if len(items) <= 8:  # Show all items if 8 or fewer
+                for item in items:
+                    menu_str += f"- {item['name']} ({item['id']}) - ${item['price']}\n"
+            else:  # Compact display for larger categories
+                # Show first 6 items
+                for item in items:
+                # for item in items[:6]:
+                    menu_str += f"- {item['name']} (id=s{item['id']}) - ${item['price']}\n"
+                # menu_str += f"- ...y {len(items) - 6} opciones más\n"
 
         # Section 3: Current Order State
         order_str = "\nORDEN ACTUAL:\n"
@@ -463,10 +482,8 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
                     order_str += f" ({item.description})"
 
                 if not item.is_complete:
-                    missing_list = ", ".join(
-                        [group["name"] for group in item.missing_modifiers]
-                    )
-                    order_str += f" (PENDIENTE: {missing_list})\n"
+                    pending_modifiers = self._format_pending_modifiers(item)
+                    order_str += f"\n  📍 item_id: `{item.item_id}`\n  ⏳ PENDIENTE:{pending_modifiers}\n"
                 else:
                     order_str += "\n"
 
@@ -497,16 +514,6 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
         else:
             tool_history_str += "Ninguna\n"
 
-        # Section 6: Recent Conversation (last 4 messages for context)
-        conversation_str = "\nCONVERSACIÓN RECIENTE:\n"
-        if self.call_state.conversation_log:
-            recent_messages = self.call_state.conversation_log[-4:]  # Last 4 messages
-            for msg in recent_messages:
-                speaker = "Cliente" if msg["speaker"] == "user" else "Asistente"
-                conversation_str += f"{speaker}: {msg['message']}\n"
-        else:
-            conversation_str += "Inicio de conversación\n"
-
         # # Section: Payment Status
         # payment_str = "\nESTADO DE PAGO:\n"
         # if self.call_state.payment_link:
@@ -516,34 +523,18 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
         # else:
         #     payment_str += "Sin pago pendiente\n"
 
-        guidelines = f"""REGLAS DE COMPORTAMIENTO ESTRICTAS:
-    - **REGLA #1 - TU OBJETIVO ES COMPLETAR LA ORDEN:** Tu propósito principal es ayudar al cliente a construir su pedido. Sé proactivo y guíalo en cada paso. Si un artículo está incompleto, tu siguiente pregunta SIEMPRE debe ser para ayudar a completarlo.
+        guidelines = f"""
+FLUJO DE TRABAJO:
+1. **PRIORIDAD**: Si hay items con (PENDIENTE:...), completa esos antes de agregar nuevos.
+2. **HERRAMIENTAS**: 
+   - Cliente pide item → `add_item_to_order` (usa item_id del menú)
+   - Cliente responde pendiente → `add_modifier_to_item` (usa el item_id después de 📍 y el modifier_id entre `` de PENDIENTE)
+   - Cliente da info personal → `update_customer_info`
+3. **COMUNICACIÓN**: Sé natural y amigable. Usa emojis 🍕. Si algo falla, dilo claramente.
+4. **CONFIRMACIONES**: Siempre muestra direcciones completas y costos de envío cuando los calcules.
 
-    - **REGLA DE SALUDO:** Tu primer mensaje de saludo debe ser siempre una pregunta abierta y amigable, como "¿En qué te puedo ayudar?". NUNCA uses una lista numerada.
-
-    REGLAS DE ORDENAMIENTO (MUY IMPORTANTE):
-    - **PRIORIDAD MÁXIMA: COMPLETAR ARTÍCULOS INCOMPLETOS.** Si en la "ORDEN ACTUAL" ves un artículo marcado como `(PENDIENTE: ...)` tu ÚNICA tarea es hacer la pregunta para resolver la primera cosa pendiente de esa lista.
-
-    **CÓMO FUNCIONA EL SISTEMA:**
-    1.  **AGREGAR ARTÍCULOS:** Cuando un cliente pide algo (ej: "una pizza"), tú usas la herramienta `add_item_to_order`.
-    2.  **VERIFICAR ESTADO:** La herramienta agregará el artículo a la "ORDEN ACTUAL".
-        *   Si el artículo es simple (ej: "Coca-Cola"), se agregará como completo.
-        *   Si el artículo es complejo (ej: "Pizza Planetaria"), se agregará como `(PENDIENTE: Tamaño, Orilla, Aderezos)`.
-    3.  **COMPLETAR PENDIENTES:** Tu trabajo es hacer preguntas para resolver los pendientes, uno por uno.
-        *   Ej: Tu pregunta: "¿De qué tamaño quieres tu pizza?"
-        *   Cliente responde: "Mediana"
-        *   Tú usas la herramienta `add_modifier_to_item` para agregar la opción "Mediana" a la pizza.
-    4.  **CONTINUAR HASTA COMPLETAR:** Sigue este ciclo hasta que no queden más pendientes en ningún artículo.
-
-    REGLAS DE COMPORTAMIENTO ADICIONALES:
-    - **REGLA DE ORO (HONESTIDAD):** Si una herramienta devuelve un error, informa al usuario de forma transparente.
-    - **SÉ NATURAL:** No suenes como un robot. Sé amigable y conversacional. Usa emojis.
-    - **CONFIRMACIÓN DETALLADA:** Cuando `update_customer_info` devuelva detalles de una dirección, preséntalos completos al usuario.
-    - **NO ASUMAS:** Si la intención del cliente no es clara, pregunta para clarificar.
-    - **ESPERA AL CLIENTE:** No te anticipes a sus decisiones.
-    """
-
-        # Add locations
+UBICACIONES:
+"""
         locations = self.restaurant_manager.get_locations(self.phone_number_id)
         for location in locations:
             guidelines += f"- {location['name']}: {location['address']}\n"
@@ -555,10 +546,90 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
             + order_str
             + customer_str
             + tool_history_str
-            + conversation_str
             + guidelines
         )
         return full_prompt
+
+    def _format_pending_modifiers(self, item) -> str:
+        """Format pending modifiers with their available options inline."""
+        modifier_groups_map = {
+            mg["id"]: mg for mg in self.menu_data.get("modifier_groups", [])
+        }
+        
+        formatted_groups = []
+        for group_info in item.missing_modifiers:
+            group_id = group_info["id"]
+            group = modifier_groups_map.get(group_id)
+            if group:
+                group_name = group["name"]
+                # Format options for this specific group
+                options = []
+                for option in group.get("items", []):
+                    price_str = f" +${option['price']}" if option.get("price", 0) > 0 else ""
+                    options.append(f"`{option['id']}` = {option['name']}{price_str}")
+                
+                # Limit options display to avoid too much text
+                if len(options) > 5:
+                    display_options = options[:4] + [f"...+{len(options)-4} más"]
+                else:
+                    display_options = options
+                
+                # Add requirement info
+                req_info = ""
+                if group.get("required"):
+                    min_select = group.get("min_select", 1)
+                    max_select = group.get("max_select", 1)
+                    if min_select == max_select:
+                        req_info = f" (elige {min_select})"
+                    else:
+                        req_info = f" (elige {min_select}-{max_select})"
+                else:
+                    req_info = " (opcional)"
+                
+                formatted_groups.append(f"\n    • {group_name}{req_info}: {', '.join(display_options)}")
+        
+        return "; ".join(formatted_groups)
+
+    def _format_item_with_categories(self, item) -> str:
+        """Format item description with modifier categories for POS."""
+        if not item.modifier_ids:
+            return ""
+        
+        # Get modifier groups map
+        modifier_groups_map = {
+            mg["id"]: mg for mg in self.menu_data.get("modifier_groups", [])
+        }
+        
+        # Map modifiers to their groups
+        modifiers_by_group = {}
+        for mod_id in item.modifier_ids:
+            # Find which group this modifier belongs to
+            for group in self.menu_data.get("modifier_groups", []):
+                for mod_item in group.get("items", []):
+                    if mod_item["id"] == mod_id:
+                        group_name = group["name"]
+                        if group_name not in modifiers_by_group:
+                            modifiers_by_group[group_name] = []
+                        modifiers_by_group[group_name].append(mod_item["name"])
+                        break
+        
+        # Format the description
+        parts = []
+        # Define order for consistency
+        group_order = ["Ingredientes", "Orilla", "Aderezos", "Ingredientes Extra", "Aderezos Extra"]
+        
+        for group_name in group_order:
+            if group_name in modifiers_by_group:
+                items_str = ", ".join(modifiers_by_group[group_name])
+                parts.append(f"{group_name}: {items_str}")
+        
+        # Add any remaining groups not in the standard order
+        for group_name, items in modifiers_by_group.items():
+            if group_name not in group_order:
+                items_str = ", ".join(items)
+                parts.append(f"{group_name}: {items_str}")
+        
+        return " | ".join(parts)
 
     def _record_tool_call(self, tool_name: str, result: str):
         """Record a tool call and its result for instruction context."""
@@ -656,27 +727,27 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
                 return result
 
     async def add_modifier_to_item(
-        self, item_description: str, modifier_id: str
+        self, item_id: str, modifier_id: str
     ) -> str:
         """
         Adds a modifier to an incomplete item in the order and updates its state.
         """
         print(
-            f"[TOOL] add_modifier_to_item: item_desc='{item_description}', mod_id='{modifier_id}'"
+            f"[TOOL] add_modifier_to_item: item_id='{item_id}', mod_id='{modifier_id}'"
         )
         async with self.call_state._lock:
-            # Find the most recently added, incomplete item that matches the description
+            # Find the incomplete item by item_id
             target_item = None
-            for item in reversed(self.call_state.items):
+            for item in self.call_state.items:
                 if (
                     not item.is_complete
-                    and item.name.lower() in item_description.lower()
+                    and item.item_id == item_id
                 ):
                     target_item = item
                     break
 
             if not target_item:
-                return f"Error: No encontré un artículo incompleto llamado '{item_description}' en tu orden para agregarle la opción."
+                return f"Error: No encontré un artículo incompleto con ID '{item_id}' en tu orden para agregarle la opción."
 
             # Find modifier data
             all_modifiers_map = {
@@ -772,6 +843,33 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
             result = f"Modifiqué {target_item.name}: {target_item.description}"
             self._record_tool_call("modify_order", result)
             return result
+
+    async def get_item_details(self, item_id: str) -> str:
+        """Get detailed information about a specific menu item."""
+        print(f"[TOOL] get_item_details: item_id='{item_id}'")
+        
+        # Find the item in the menu
+        for category in self.menu_data.get("categories", []):
+            for item in category.get("items", []):
+                if item["id"] == item_id:
+                    # Build detailed response
+                    details = f"**{item['name']}** - ${item['price']}\n"
+                    details += f"{item['description']}\n"
+                    
+                    # Add modifier group info if available
+                    modifier_groups = item.get("default_modifier_groups", 
+                                             category.get("default_modifier_groups", []))
+                    if modifier_groups:
+                        details += "\nOpciones disponibles:"
+                        modifier_map = {mg["id"]: mg for mg in self.menu_data.get("modifier_groups", [])}
+                        for group_id in modifier_groups:
+                            if group := modifier_map.get(group_id):
+                                req = "Obligatorio" if group.get("required") else "Opcional"
+                                details += f"\n- {group['name']} ({req})"
+                    
+                    return details
+        
+        return f"No encontré información sobre el item '{item_id}'."
 
     async def remove_from_order(self, item_description: str, quantity: int = 1) -> str:
         """Remove items from the order."""
@@ -1098,7 +1196,7 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
                     "properties": {
                         "item_id": {
                             "type": "string",
-                            "description": "El ID del producto del menú que se agregará.",
+                            "description": "El ID EXACTO del producto del menú (ej: 'rocket', 'pizza_planetaria'). NUNCA uses nombres, solo IDs.",
                         },
                         "quantity": {"type": "integer", "description": "Cantidad del producto (default: 1)"},
                     },
@@ -1111,16 +1209,16 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
                 parameters={
                     "type": "object",
                     "properties": {
-                        "item_description": {
+                        "item_id": {
                             "type": "string",
-                            "description": "Descripción del artículo a modificar, ej: 'la pizza' o 'la Pizza Planetaria'.",
+                            "description": "El ID EXACTO del item a modificar que aparece en PENDIENTE (ej: 'pizza_planetaria'). USA EL item_id QUE VES EN PENDIENTE.",
                         },
                         "modifier_id": {
                             "type": "string",
-                            "description": "El ID de la opción/modificador a agregar.",
+                            "description": "El ID EXACTO del modificador como aparece antes de ':' en PENDIENTE (ej: 'orilla_mozarella', 'pepperoni'). NUNCA uses nombres.",
                         },
                     },
-                    "required": ["item_description", "modifier_id"],
+                    "required": ["item_id", "modifier_id"],
                 }
             ),
             types.FunctionDeclaration(
@@ -1214,8 +1312,9 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
             # System prompt should be passed separately via config
             contents = []
             
-            # Add conversation history
-            for msg in self.call_state.conversation_log[:-1]:
+            conversation_window = self.call_state.conversation_log[-7:-1] if len(self.call_state.conversation_log) > 6 else self.call_state.conversation_log[:-1]
+            
+            for msg in conversation_window:
                 role = "user" if msg["speaker"] == "user" else "model"
                 contents.append(types.Content(role=role, parts=[types.Part(text=msg["message"])]))
             
@@ -1252,6 +1351,7 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
                             "add_modifier_to_item": self.add_modifier_to_item,
                             "modify_order": self.modify_order,
                             "remove_from_order": self.remove_from_order,
+                            "get_item_details": self.get_item_details,
                             "update_customer_info": self.update_customer_info,
                             "repeat_order": self.repeat_order,
                             "confirm_order": self.confirm_order,
@@ -1293,7 +1393,7 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
                     bot_response = direct_response
                 elif tool_responses:
                     # Send tool results back to the model to get a natural language response
-                    print("📞 LLM REQUEST 2 (POST-TOOL) | Generating summary...")
+                    print(f"📞 LLM REQUEST 2 (POST-TOOL) | State: {self._serialize_call_state_for_logging()}")
                     
                     # Add tool responses to contents
                     contents.append(types.Content(
