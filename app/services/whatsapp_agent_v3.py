@@ -1259,21 +1259,25 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
                 f"🧠 LLM REQUEST | Message: '{current_user_message}' | State: {self._serialize_call_state_for_logging()}"
             )
 
-            # Prepare messages combining system prompt and chat history
-            messages = [{"role": "system", "content": system_prompt}]
+            # Prepare contents for the new API format
+            # System prompt should be passed separately via config
+            contents = []
             
             # Add conversation history
             for msg in self.call_state.conversation_log[:-1]:
-                role = "user" if msg["speaker"] == "user" else "assistant"
-                messages.append({"role": role, "content": msg["message"]})
+                role = "user" if msg["speaker"] == "user" else "model"
+                contents.append(types.Content(role=role, parts=[types.Part(text=msg["message"])]))
             
             # Add current message
-            messages.append({"role": "user", "content": current_user_message})
+            contents.append(types.Content(role="user", parts=[types.Part(text=current_user_message)]))
 
             response = await self.gemini_client.aio.models.generate_content(
                 model=self.model_name,
-                contents=messages,
-                config=types.GenerateContentConfig(tools=gemini_tools),
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    tools=gemini_tools,
+                    system_instruction=system_prompt
+                ),
             )
 
             response_part = response.candidates[0].content.parts[0]
@@ -1331,19 +1335,22 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
                     # Send tool results back to the model to get a natural language response
                     print("📞 LLM REQUEST 2 (POST-TOOL) | Generating summary...")
                     
-                    # Add tool responses to messages
-                    messages.append({
-                        "role": "assistant",
-                        "content": response.candidates[0].content.parts
-                    })
-                    messages.append({
-                        "role": "user", 
-                        "content": tool_responses
-                    })
+                    # Add tool responses to contents
+                    contents.append(types.Content(
+                        role="model",
+                        parts=response.candidates[0].content.parts
+                    ))
+                    contents.append(types.Content(
+                        role="user",
+                        parts=tool_responses
+                    ))
                     
                     final_response = await self.gemini_client.aio.models.generate_content(
                         model=self.model_name,
-                        contents=messages,
+                        contents=contents,
+                        config=types.GenerateContentConfig(
+                            system_instruction=system_prompt
+                        ),
                     )
                     bot_response = final_response.text.strip()
 
