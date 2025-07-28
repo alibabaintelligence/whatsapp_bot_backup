@@ -57,7 +57,7 @@ async def log_requests(request: Request, call_next):
     start_time = time.time()
     
     # Log the incoming request
-    print(f"🌐 REQUEST: {request.method} {request.url}")
+    # print(f"🌐 REQUEST: {request.method} {request.url}")
     # print(f"🌐 Headers: {dict(request.headers)}")
     
     response = await call_next(request)

@@ -126,7 +126,7 @@ async def handle_webhook(request: Request, db: Session = Depends(get_db)):
         restaurant = restaurant_manager.get_restaurant_by_phone_id(phone_number_id)
         restaurant_name = restaurant['name'] if restaurant else 'Unknown'
         
-        print(f"📱 WEBHOOK → {restaurant_name} ({phone_number_id})")
+        # print(f"📱 WEBHOOK → {restaurant_name} ({phone_number_id})")
         
         # Process each entry
         for entry in body.get("entry", []):
@@ -192,10 +192,7 @@ async def process_incoming_message(message: dict, phone_number_id: str, db: Sess
             print(f"⚠️ {customer_phone} → {restaurant_name}: empty message")
             return
         
-        print(f"💬 {customer_phone} → {restaurant_name}: '{message_body}'")
-        
-        # Get or create user in database
-        user = crud.get_or_create_user(db, customer_phone)
+        # print(f"💬 {customer_phone} → {restaurant_name}: '{message_body}'")
         
         # Get or create agent session for this customer and restaurant
         agent = await conversation_manager.get_or_create_session(
@@ -211,7 +208,7 @@ async def process_incoming_message(message: dict, phone_number_id: str, db: Sess
         # Send response
         if bot_response:
             await send_whatsapp_message(phone_number_id, customer_phone, bot_response)
-            print(f"🤖 {restaurant_name} → {customer_phone}: '{bot_response[:50]}...'")
+            # print(f"🤖 {restaurant_name} → {customer_phone}: '{bot_response[:50]}...'")
         else:
             # Fallback if processor fails
             fallback_response = f"Disculpa, tengo problemas técnicos en {restaurant_name}. ¿Podrías intentar de nuevo? 🤖"
@@ -240,7 +237,7 @@ async def process_message_status(status: dict, phone_number_id: str):
     restaurant = restaurant_manager.get_restaurant_by_phone_id(phone_number_id)
     restaurant_name = restaurant['name'] if restaurant else phone_number_id
     
-    print(f"📊 Message {message_id} status: {status_type} for {recipient_id} at {restaurant_name}")
+    # print(f"📊 Message {message_id} status: {status_type} for {recipient_id} at {restaurant_name}")
 
 
 @router.get("/metrics")

@@ -370,7 +370,7 @@ class WhatsAppAgent:
         phone_number_id: str,
         call_state: CallState,
         gemini_client: genai.Client,
-        model_name: str = "models/gemini-2.5-flash-lite",
+        model_name: str = "gemini-2.5-flash",
         # groq_client: AsyncGroq
     ):
         """Initialize the WhatsApp agent with restaurant-specific configuration."""
@@ -528,7 +528,7 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
     1.  **AGREGAR ARTÍCULOS:** Cuando un cliente pide algo (ej: "una pizza"), tú usas la herramienta `add_item_to_order`.
     2.  **VERIFICAR ESTADO:** La herramienta agregará el artículo a la "ORDEN ACTUAL".
         *   Si el artículo es simple (ej: "Coca-Cola"), se agregará como completo.
-        *   Si el artículo es complejo (ej: "Pizza Planetaria"), se agregará como `(PENDiente: Tamaño, Orilla, Aderezos)`.
+        *   Si el artículo es complejo (ej: "Pizza Planetaria"), se agregará como `(PENDIENTE: Tamaño, Orilla, Aderezos)`.
     3.  **COMPLETAR PENDIENTES:** Tu trabajo es hacer preguntas para resolver los pendientes, uno por uno.
         *   Ej: Tu pregunta: "¿De qué tamaño quieres tu pizza?"
         *   Cliente responde: "Mediana"
@@ -1070,19 +1070,16 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
         # Keep conversation log manageable (last 10 messages)
         if len(self.call_state.conversation_log) > 10:
             self.call_state.conversation_log = self.call_state.conversation_log[-10:]
-
-        # Log conversation flow with state
-        items_summary = f"{len(self.call_state.items)} items"
+            
         if self.call_state.items:
             items_detail = ", ".join(
                 [f"{item.quantity}x{item.name}" for item in self.call_state.items[:2]]
             )
             if len(self.call_state.items) > 2:
                 items_detail += f", +{len(self.call_state.items)-2} more"
-            items_summary = f"{len(self.call_state.items)} items ({items_detail})"
 
         print(
-            f"💬 USER INPUT | {message} | {items_summary} | Customer: {self.call_state.user_name or 'unknown'}"
+            f"💬 USER INPUT | {message}"
         )
 
         # Build fresh instructions with current state
@@ -1091,167 +1088,121 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
         # Prepare current user message
         current_user_message = self.call_state.conversation_log[-1]["message"]
 
-        tools_definitions: Iterable[dict[str, Any]] = [
-            {
-                "type": "function",
-                "function": {
-                    "name": "add_item_to_order",
-                    "description": "Agrega un artículo al pedido. Usar cuando el cliente pide un nuevo producto.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "item_id": {
-                                "type": "string",
-                                "description": "El ID del producto del menú que se agregará.",
-                            },
-                            "quantity": {"type": "integer", "default": 1},
+        # Create function declarations for Gemini (using proper Gemini format)
+        function_declarations = [
+            types.FunctionDeclaration(
+                name="add_item_to_order",
+                description="Agrega un artículo al pedido. Usar cuando el cliente pide un nuevo producto.",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "item_id": {
+                            "type": "string",
+                            "description": "El ID del producto del menú que se agregará.",
                         },
-                        "required": ["item_id"],
+                        "quantity": {"type": "integer", "description": "Cantidad del producto (default: 1)"},
                     },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "add_modifier_to_item",
-                    "description": "Agrega una opción o modificador a un artículo que ya está en la orden y está incompleto.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "item_description": {
-                                "type": "string",
-                                "description": "Descripción del artículo a modificar, ej: 'la pizza' o 'la Pizza Planetaria'.",
-                            },
-                            "modifier_id": {
-                                "type": "string",
-                                "description": "El ID de la opción/modificador a agregar.",
-                            },
+                    "required": ["item_id"],
+                }
+            ),
+            types.FunctionDeclaration(
+                name="add_modifier_to_item",
+                description="Agrega una opción o modificador a un artículo que ya está en la orden y está incompleto.",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "item_description": {
+                            "type": "string",
+                            "description": "Descripción del artículo a modificar, ej: 'la pizza' o 'la Pizza Planetaria'.",
                         },
-                        "required": ["item_description", "modifier_id"],
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "modify_order",
-                    "description": "Modificar un producto existente en el pedido",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "item_description": {
-                                "type": "string",
-                                "description": "Descripción del producto a modificar",
-                            },
-                            "change": {
-                                "type": "string",
-                                "description": "Cambio a realizar",
-                            },
-                        },
-                        "required": ["item_description", "change"],
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "remove_from_order",
-                    "description": "Quitar productos del pedido",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "item_description": {
-                                "type": "string",
-                                "description": "Descripción del producto a quitar",
-                            },
-                            "quantity": {
-                                "type": "integer",
-                                "description": "Cantidad a quitar",
-                                "default": 1,
-                            },
-                        },
-                        "required": ["item_description"],
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "update_customer_info",
-                    "description": "Guardar información del cliente proporcionada por él",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "name": {
-                                "type": "string",
-                                "description": "Nombre del cliente",
-                            },
-                            "phone": {
-                                "type": "string",
-                                "description": "Teléfono del cliente",
-                            },
-                            "order_type": {
-                                "type": "string",
-                                "description": "Tipo de pedido (pickup, delivery, instore)",
-                            },
-                            "delivery_address": {
-                                "type": "string",
-                                "description": "Dirección de entrega (solo para delivery)",
-                            },
+                        "modifier_id": {
+                            "type": "string",
+                            "description": "El ID de la opción/modificador a agregar.",
                         },
                     },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "repeat_order",
-                    "description": "Repetir el pedido actual al cliente",
-                    "parameters": {"type": "object", "properties": {}},
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "confirm_order",
-                    "description": "Confirmar y validar el pedido final",
-                    "parameters": {"type": "object", "properties": {}},
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "reset_order",
-                    "description": "Reiniciar la orden actual y empezar de nuevo",
-                    "parameters": {"type": "object", "properties": {}},
-                },
-            },
-            # {
-            #     "type": "function",
-            #     "function": {
-            #         "name": "verify_payment",
-            #         "description": "Verificar si el cliente ha completado su pago",
-            #         "parameters": {"type": "object", "properties": {}},
-            #     },
-            # },
-            # {
-            #     "type": "function",
-            #     "function": {
-            #         "name": "finalize_order",
-            #         "description": "Enviar orden confirmada al sistema POS después de verificar pago",
-            #         "parameters": {"type": "object", "properties": {}},
-            #     },
-            # },
+                    "required": ["item_description", "modifier_id"],
+                }
+            ),
+            types.FunctionDeclaration(
+                name="modify_order",
+                description="Modificar un producto existente en el pedido",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "item_description": {
+                            "type": "string",
+                            "description": "Descripción del producto a modificar",
+                        },
+                        "change": {
+                            "type": "string",
+                            "description": "Cambio a realizar",
+                        },
+                    },
+                    "required": ["item_description", "change"],
+                }
+            ),
+            types.FunctionDeclaration(
+                name="remove_from_order",
+                description="Quitar productos del pedido",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "item_description": {
+                            "type": "string",
+                            "description": "Descripción del producto a quitar",
+                        },
+                        "quantity": {
+                            "type": "integer",
+                            "description": "Cantidad a quitar (default: 1)",
+                        },
+                    },
+                    "required": ["item_description"],
+                }
+            ),
+            types.FunctionDeclaration(
+                name="update_customer_info",
+                description="Guardar información del cliente proporcionada por él",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Nombre del cliente",
+                        },
+                        "phone": {
+                            "type": "string",
+                            "description": "Teléfono del cliente",
+                        },
+                        "order_type": {
+                            "type": "string",
+                            "description": "Tipo de pedido (pickup, delivery, instore)",
+                        },
+                        "delivery_address": {
+                            "type": "string",
+                            "description": "Dirección de entrega (solo para delivery)",
+                        },
+                    },
+                }
+            ),
+            types.FunctionDeclaration(
+                name="repeat_order",
+                description="Repetir el pedido actual al cliente",
+                parameters={"type": "object", "properties": {}}
+            ),
+            types.FunctionDeclaration(
+                name="confirm_order",
+                description="Confirmar y validar el pedido final",
+                parameters={"type": "object", "properties": {}}
+            ),
+            types.FunctionDeclaration(
+                name="reset_order",
+                description="Reiniciar la orden actual y empezar de nuevo",
+                parameters={"type": "object", "properties": {}}
+            ),
         ]
 
-        # Create function declarations for Gemini
-        gemini_tools = [
-            types.FunctionDeclaration(
-                name=t["function"]["name"],
-                description=t["function"]["description"],
-                parameters=t["function"]["parameters"]
-            ) for t in tools_definitions
-        ]
+        # Create the tool wrapper
+        tools = [types.Tool(function_declarations=function_declarations)]
 
         try:
 
@@ -1275,7 +1226,7 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
                 model=self.model_name,
                 contents=contents,
                 config=types.GenerateContentConfig(
-                    tools=gemini_tools,
+                    tools=tools,
                     system_instruction=system_prompt
                 ),
             )
@@ -1284,50 +1235,59 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
             bot_response = ""
             direct_response = None
 
-            if response_part.function_call:
-                tool_calls = response.candidates[0].content.parts
+            # Check if any part contains a function call
+            has_function_call = any(part.function_call for part in response.candidates[0].content.parts)
+            
+            if has_function_call:
                 tool_responses = []
 
-                for tool_call in tool_calls:
-                    function_name = tool_call.function_call.name
-                    arguments = dict(tool_call.function_call.args)
-                    print(f"🔧 TOOL CALL | {function_name} | Args: {arguments}")
+                for part in response.candidates[0].content.parts:
+                    if part.function_call:
+                        function_name = part.function_call.name
+                        arguments = dict(part.function_call.args)
+                        print(f"🔧 TOOL CALL | {function_name} | Args: {arguments}")
 
-                    tool_map = {
-                        "add_item_to_order": self.add_item_to_order,
-                        "add_modifier_to_item": self.add_modifier_to_item,
-                        "modify_order": self.modify_order,
-                        "remove_from_order": self.remove_from_order,
-                        "update_customer_info": self.update_customer_info,
-                        "repeat_order": self.repeat_order,
-                        "confirm_order": self.confirm_order,
-                        "reset_order": self.reset_order,
-                    }
+                        tool_map = {
+                            "add_item_to_order": self.add_item_to_order,
+                            "add_modifier_to_item": self.add_modifier_to_item,
+                            "modify_order": self.modify_order,
+                            "remove_from_order": self.remove_from_order,
+                            "update_customer_info": self.update_customer_info,
+                            "repeat_order": self.repeat_order,
+                            "confirm_order": self.confirm_order,
+                            "reset_order": self.reset_order,
+                        }
 
-                    tool_result = "Error: Tool not found"
-                    if function_name in tool_map:
-                        tool_result = await tool_map[function_name](**arguments)
+                        tool_result = "Error: Tool not found"
+                        if function_name in tool_map:
+                            # Handle optional parameters
+                            if function_name == "add_item_to_order" and "quantity" not in arguments:
+                                arguments["quantity"] = 1
+                            elif function_name == "remove_from_order" and "quantity" not in arguments:
+                                arguments["quantity"] = 1
+                            
+                            tool_result = await tool_map[function_name](**arguments)
 
-                    print(
-                        f"✅ TOOL RESULT | {function_name} | Result: {str(tool_result)}"
-                    )
+                        print(
+                            f"✅ TOOL RESULT | {function_name} | Result: {str(tool_result)}"
+                        )
 
-                    # Check for direct response cases (e.g., address validation failure)
-                    if (
-                        function_name == "update_customer_info"
-                        and "No pude encontrar" in str(tool_result)
-                    ):
-                        direct_response = str(tool_result)
-                        break  # Exit tool loop and respond directly
+                        # Check for direct response cases (e.g., address validation failure)
+                        if (
+                            function_name == "update_customer_info"
+                            and "No pude encontrar" in str(tool_result)
+                        ):
+                            direct_response = str(tool_result)
+                            break  # Exit tool loop and respond directly
 
-                    tool_responses.append(
-                        types.Part(
-                            function_response=types.FunctionResponse(
-                                name=function_name,
-                                response={"result": str(tool_result)},
+                        tool_responses.append(
+                            types.Part(
+                                function_response=types.FunctionResponse(
+                                    name=function_name,
+                                    response={"result": str(tool_result)},
+                                )
                             )
                         )
-                    )
 
                 if direct_response:
                     bot_response = direct_response
@@ -1349,6 +1309,7 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
                         model=self.model_name,
                         contents=contents,
                         config=types.GenerateContentConfig(
+                            tools=tools,
                             system_instruction=system_prompt
                         ),
                     )
@@ -1370,7 +1331,7 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
                 }
             )
             print(
-                f"🤖 BOT RESPONSE | {bot_response} | Customer: {self.call_state.user_name or 'unknown'}"
+                f"🤖 BOT RESPONSE | {bot_response}"
             )
             return bot_response
 
@@ -1391,7 +1352,7 @@ class MultiRestaurantConversationManager:
         persistence_path: str = "/data/whatsapp_multi_sessions.json",
     ):
         self.client = genai.Client(api_key=google_api_key)
-        self.gemini_model = "models/gemini-2.5-flash-lite"
+        self.gemini_model = "gemini-2.5-flash"
 
         self.persistence_path = persistence_path
         self.sessions: Dict[str, Dict[str, Any]] = self._load_sessions()
