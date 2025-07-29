@@ -33,7 +33,9 @@ class OrderItem:
     quantity: int
     description: str
     final_price: float
+    base_price: float
     modifier_ids: List[str] = field(default_factory=list)
+    modifier_prices: Dict[str, float] = field(default_factory=dict)
     is_complete: bool = True
     missing_modifiers: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -57,7 +59,7 @@ class CallState:
     # Delivery calculation fields
     delivery_distance_km: Optional[float] = None
     delivery_fee: Optional[float] = None
-    delivery_time_minutes: Optional[int] = None
+    # delivery_time_minutes: Optional[int] = None
     formatted_address: Optional[str] = None
     # Payment tracking fields
     payment_link: Optional[str] = None
@@ -456,19 +458,19 @@ TIPOS DE PEDIDO SOPORTADOS: {', '.join(supported_order_types)}
 NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
 """
 
-        # Menu overview with item names
+        # Menu overview with item names and prominent IDs
         menu_str = "MENÚ:\n"
         for category in self.menu_data.get("categories", []):
             menu_str += f"\n**{category['name']}**:\n"
             items = category.get("items", [])
             if len(items) <= 8:  # Show all items if 8 or fewer
                 for item in items:
-                    menu_str += f"- {item['name']} ({item['id']}) - ${item['price']}\n"
+                    menu_str += f"- {item['name']} → ID:`{item['id']}` - ${item['price']}\n"
             else:  # Compact display for larger categories
                 # Show first 6 items
                 for item in items:
                 # for item in items[:6]:
-                    menu_str += f"- {item['name']} (id=s{item['id']}) - ${item['price']}\n"
+                    menu_str += f"- {item['name']} → ID:`{item['id']}` - ${item['price']}\n"
                 # menu_str += f"- ...y {len(items) - 6} opciones más\n"
 
         # Section 3: Current Order State
@@ -476,16 +478,60 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
         if not self.call_state.items:
             order_str += "Vacía\n"
         else:
+            total_order = 0
             for item in self.call_state.items:
-                order_str += f"- {item.quantity}x {item.name}"
-                if item.description:
-                    order_str += f" ({item.description})"
+                item_total = item.final_price * item.quantity
+                total_order += item_total
+                
+                # Show base item with price
+                order_str += f"- {item.quantity}x {item.name} - ${item.base_price}"
+                
+                # Show modifier IDs grouped by category with modifiability indicators
+                if item.modifier_ids:
+                    # Group modifiers by their categories
+                    modifiers_by_group = {}
+                    modifiable_groups = self._get_modifiable_groups(item)
+                    modifiable_group_ids = {group["id"] for group in modifiable_groups}
+                    
+                    for mod_id in item.modifier_ids:
+                        # Find which group this modifier belongs to
+                        for group in self.menu_data.get("modifier_groups", []):
+                            for mod_item in group.get("items", []):
+                                if mod_item["id"] == mod_id:
+                                    group_name = group["name"]
+                                    group_id = group["id"]
+                                    
+                                    if group_name not in modifiers_by_group:
+                                        modifiers_by_group[group_name] = {
+                                            "modifiers": [],
+                                            "is_modifiable": group_id in modifiable_group_ids
+                                        }
+                                    
+                                    mod_price = item.modifier_prices.get(mod_id, 0)
+                                    price_part = f" +${mod_price}" if mod_price > 0 else ""
+                                    modifiers_by_group[group_name]["modifiers"].append(f"ID:`{mod_id}`{price_part}")
+                                    break
+                    
+                    # Format grouped modifiers
+                    group_parts = []
+                    for group_name, group_info in modifiers_by_group.items():
+                        modifier_list = ", ".join(group_info["modifiers"])
+                        edit_indicator = " ✏️" if group_info["is_modifiable"] else ""
+                        group_parts.append(f"{group_name}: {modifier_list}{edit_indicator}")
+                    
+                    order_str += f"\n  Mods: {' | '.join(group_parts)}"
+                
+                # Show item total
+                order_str += f"\n  Subtotal: ${item_total:.2f}"
 
                 if not item.is_complete:
                     pending_modifiers = self._format_pending_modifiers(item)
-                    order_str += f"\n  📍 item_id: `{item.item_id}`\n  ⏳ PENDIENTE:{pending_modifiers}\n"
-                else:
-                    order_str += "\n"
+                    order_str += f"\n  📍 ITEM_ID: `{item.item_id}`\n  ⏳ PENDIENTE (completa con add_modifier_to_item): {pending_modifiers}"
+                
+                order_str += "\n"
+            
+            if self.call_state.items:
+                order_str += f"\n💰 TOTAL: ${total_order:.2f}\n"
 
         # Section 4: Customer Info and Order Type
         customer_str = f"CLIENTE:\n"
@@ -524,15 +570,15 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
         #     payment_str += "Sin pago pendiente\n"
 
         guidelines = f"""
-FLUJO DE TRABAJO:
-1. **PRIORIDAD**: Si hay items con (PENDIENTE:...), completa esos antes de agregar nuevos.
-2. **HERRAMIENTAS**: 
-   - Cliente pide item → `add_item_to_order` (usa item_id del menú)
-   - Cliente responde pendiente → `add_modifier_to_item` (usa el item_id después de 📍 y los modifier_ids entre `` de PENDIENTE - puedes usar array si cliente pide múltiples)
-   - Cliente da info personal → `update_customer_info`
-3. **COMUNICACIÓN**: Sé natural y amigable. Usa emojis 🍕. Si algo falla, dilo claramente.
-4. **CONFIRMACIONES**: Siempre muestra direcciones completas y costos de envío cuando los calcules.
-5. **IMPORTANTE**: Cuando el cliente pregunte por opciones disponibles (ingredientes, aderezos, etc.), SOLO lee de las secciones PENDIENTE. NUNCA inventes opciones de memoria. Si no hay PENDIENTE, usa la herramienta get_available_modifiers.
+REGLAS IMPORTANTES:
+• SIEMPRE usa IDs exactos (los que están entre `backticks`)
+• Para items: usa ITEM_ID del menú (ej: `pizza_planetaria`)
+• Para modificadores: usa MODIFIER_IDs de PENDIENTE (ej: `pepperoni`, `orilla_mozarella`)
+
+FLUJO:
+1. Si hay PENDIENTE → completa con `add_modifier_to_item(item_id, modifier_ids)`
+2. Cliente pide nuevo item → `add_item_to_order(item_id)`
+3. Cliente quiere cambiar → `remove_modifier_from_item(item_id, modifier_ids)` o `add_modifier_to_item(item_id, modifier_ids)`
 
 UBICACIONES:
 """
@@ -590,6 +636,51 @@ UBICACIONES:
                 formatted_groups.append(f"\n    • {group_name}{req_info}: {', '.join(display_options)}")
         
         return "; ".join(formatted_groups)
+
+    def _get_modifiable_groups(self, item) -> List[Dict[str, Any]]:
+        """Get modifier groups that can still be modified (haven't reached max capacity)."""
+        # Get all possible modifier groups for this item
+        item_category = None
+        for category in self.menu_data.get("categories", []):
+            for menu_item in category.get("items", []):
+                if menu_item["id"] == item.item_id:
+                    item_category = category
+                    break
+            if item_category:
+                break
+        
+        if not item_category:
+            return []
+            
+        # Get modifier groups for this item
+        item_modifier_groups = item_category.get("default_modifier_groups", [])
+        modifier_groups_map = {
+            mg["id"]: mg for mg in self.menu_data.get("modifier_groups", [])
+        }
+        
+        # Count current selections per group
+        group_selections = {}
+        for mod_id in item.modifier_ids:
+            for group in self.menu_data.get("modifier_groups", []):
+                for mod_item in group.get("items", []):
+                    if mod_item["id"] == mod_id:
+                        group_id = group["id"]
+                        group_selections[group_id] = group_selections.get(group_id, 0) + 1
+                        break
+        
+        # Get groups that can still be modified
+        modifiable_groups = []
+        for group_id in item_modifier_groups:
+            group_data = modifier_groups_map.get(group_id)
+            if group_data:
+                current_selections = group_selections.get(group_id, 0)
+                max_allowed = group_data.get("max_select", 1)
+                
+                # Group is modifiable if under max capacity
+                if current_selections < max_allowed:
+                    modifiable_groups.append(group_data)
+        
+        return modifiable_groups
 
     def _format_item_with_categories(self, item) -> str:
         """Format item description with modifier categories for POS."""
@@ -715,7 +806,9 @@ UBICACIONES:
                 quantity=quantity,
                 description="",  # Will be built from modifiers
                 final_price=base_item["price"],
+                base_price=base_item["price"],
                 modifier_ids=[],
+                modifier_prices={},
                 is_complete=not bool(required_modifiers),
                 missing_modifiers=required_modifiers,
             )
@@ -810,9 +903,11 @@ UBICACIONES:
                 
                 # Add valid modifier
                 target_item.modifier_ids.append(modifier_id)
-                target_item.final_price += modifier_data.get("price", 0)
+                modifier_price = modifier_data.get("price", 0)
+                target_item.final_price += modifier_price
+                target_item.modifier_prices[modifier_id] = modifier_price
                 added_modifiers.append(modifier_data["name"])
-                total_added_price += modifier_data.get("price", 0)
+                total_added_price += modifier_price
 
             # Update description
             current_mods = [
@@ -821,18 +916,33 @@ UBICACIONES:
             target_item.description = ", ".join(current_mods)
 
             # Check if the item is now complete
-            chosen_groups = {
-                group["id"]
-                for group in self.menu_data.get("modifier_groups", [])
-                for mod in group.get("items", [])
-                if mod["id"] in target_item.modifier_ids
+            modifier_groups_map = {
+                mg["id"]: mg for mg in self.menu_data.get("modifier_groups", [])
             }
+            
+            # Count selections per group
+            group_selections = {}
+            for mod_id in target_item.modifier_ids:
+                for group in self.menu_data.get("modifier_groups", []):
+                    for mod_item in group.get("items", []):
+                        if mod_item["id"] == mod_id:
+                            group_id = group["id"]
+                            group_selections[group_id] = group_selections.get(group_id, 0) + 1
+                            break
 
-            still_missing = [
-                group
-                for group in target_item.missing_modifiers
-                if group["id"] not in chosen_groups
-            ]
+            # Keep only groups that haven't met minimum requirements
+            still_missing = []
+            for group in target_item.missing_modifiers:
+                group_id = group["id"]
+                group_data = modifier_groups_map.get(group_id)
+                if group_data:
+                    current_selections = group_selections.get(group_id, 0)
+                    min_required = group_data.get("min_select", 1)
+                    
+                    # Keep group only if under min requirement
+                    if current_selections < min_required:
+                        still_missing.append(group)
+            
             target_item.missing_modifiers = still_missing
 
             if not still_missing:
@@ -842,14 +952,116 @@ UBICACIONES:
                 self._record_tool_call("add_modifier_to_item", result)
                 return result
             else:
-                next_group = still_missing[0]["name"]
                 modifier_list = ", ".join(added_modifiers)
-                if len(added_modifiers) == 1:
-                    result = f"OK, agregué {modifier_list}. Ahora necesito que elijas para {next_group}."
-                else:
-                    result = f"OK, agregué {modifier_list}. Ahora necesito que elijas para {next_group}."
+                result = f"OK, agregué {modifier_list}."
                 self._record_tool_call("add_modifier_to_item", result)
                 return result
+
+    async def remove_modifier_from_item(self, item_id: str, modifier_ids: list) -> str:
+        """Remove modifiers from an item in the order."""
+        print(f"[TOOL] remove_modifier_from_item: item_id='{item_id}', modifier_ids={modifier_ids}")
+        
+        async with self.call_state._lock:
+            # Find the item by item_id
+            target_item = None
+            for item in self.call_state.items:
+                if item.item_id == item_id:
+                    target_item = item
+                    break
+
+            if not target_item:
+                return f"Error: No encontré un artículo con ID '{item_id}' en tu orden."
+
+            # Find modifier data
+            all_modifiers_map = {
+                mod["id"]: mod
+                for group in self.menu_data.get("modifier_groups", [])
+                for mod in group.get("items", [])
+            }
+            
+            removed_modifiers = []
+            total_removed_price = 0
+            
+            for modifier_id in modifier_ids:
+                if modifier_id in target_item.modifier_ids:
+                    # Remove modifier
+                    target_item.modifier_ids.remove(modifier_id)
+                    modifier_price = target_item.modifier_prices.get(modifier_id, 0)
+                    target_item.final_price -= modifier_price
+                    del target_item.modifier_prices[modifier_id]
+                    
+                    modifier_data = all_modifiers_map.get(modifier_id)
+                    if modifier_data:
+                        removed_modifiers.append(modifier_data["name"])
+                        total_removed_price += modifier_price
+
+            if removed_modifiers:
+                # Update description
+                current_mods = [
+                    all_modifiers_map[mod_id]["name"] for mod_id in target_item.modifier_ids
+                ]
+                target_item.description = ", ".join(current_mods) if current_mods else ""
+                
+                # Re-evaluate missing modifiers (this will add groups back if under minimum)
+                self._update_missing_modifiers(target_item)
+                
+                modifier_list = ", ".join(removed_modifiers)
+                result = f"OK, quité {modifier_list}."
+                self._record_tool_call("remove_modifier_from_item", result)
+                return result
+            else:
+                return f"No encontré los modificadores especificados en {target_item.name}."
+
+    def _update_missing_modifiers(self, target_item):
+        """Re-evaluate which modifier groups should be shown as pending for an item."""
+        # Get all possible modifier groups for this item
+        item_category = None
+        for category in self.menu_data.get("categories", []):
+            for item in category.get("items", []):
+                if item["id"] == target_item.item_id:
+                    item_category = category
+                    break
+            if item_category:
+                break
+        
+        if not item_category:
+            return
+            
+        # Get modifier groups for this item
+        item_modifier_groups = item_category.get("default_modifier_groups", [])
+        modifier_groups_map = {
+            mg["id"]: mg for mg in self.menu_data.get("modifier_groups", [])
+        }
+        
+        # Count current selections per group
+        group_selections = {}
+        for mod_id in target_item.modifier_ids:
+            for group in self.menu_data.get("modifier_groups", []):
+                for mod_item in group.get("items", []):
+                    if mod_item["id"] == mod_id:
+                        group_id = group["id"]
+                        group_selections[group_id] = group_selections.get(group_id, 0) + 1
+                        break
+        
+        # Build missing modifiers list
+        missing_modifiers = []
+        for group_id in item_modifier_groups:
+            group_data = modifier_groups_map.get(group_id)
+            if group_data:
+                current_selections = group_selections.get(group_id, 0)
+                min_required = group_data.get("min_select", 1)
+                max_allowed = group_data.get("max_select", 1)
+                
+                # Add group if under min requirement OR under max capacity
+                if current_selections < min_required or current_selections < max_allowed:
+                    missing_modifiers.append(group_data)
+        
+        target_item.missing_modifiers = missing_modifiers
+        target_item.is_complete = not any(
+            group_selections.get(group["id"], 0) < group.get("min_select", 1)
+            for group in missing_modifiers
+            if group.get("required", False)
+        )
 
     async def modify_order(self, item_description: str, change: str) -> str:
         """Modify an existing item in the order."""
@@ -1019,10 +1231,10 @@ UBICACIONES:
         
         return response
 
-    async def remove_from_order(self, item_description: str, quantity: int = 1) -> str:
+    async def remove_item_from_order(self, item_description: str, quantity: int = 1) -> str:
         """Remove items from the order."""
         print(
-            f"[TOOL] remove_from_order: item_description='{item_description}', quantity={quantity}"
+            f"[TOOL] remove_item_from_order: item_description='{item_description}', quantity={quantity}"
         )
 
         async with self.call_state._lock:
@@ -1035,7 +1247,7 @@ UBICACIONES:
                 # Remove completely
                 self.call_state.items.remove(target_item)
                 result = f"Eliminé {target_item.name} del pedido"
-                self._record_tool_call("remove_from_order", result)
+                self._record_tool_call("remove_item_from_order", result)
                 return result
             else:
                 # Reduce quantity
@@ -1043,7 +1255,7 @@ UBICACIONES:
                 result = (
                     f"Reduje cantidad de {target_item.name} a {target_item.quantity}"
                 )
-                self._record_tool_call("remove_from_order", result)
+                self._record_tool_call("remove_item_from_order", result)
                 return result
 
     async def update_customer_info(
@@ -1086,6 +1298,7 @@ UBICACIONES:
                     )
 
                     if delivery_calc and delivery_calc.is_within_zone:
+                        # Save the Google Maps formatted address as the delivery address
                         self.call_state.delivery_address = validation_result[
                             "formatted_address"
                         ]
@@ -1096,15 +1309,14 @@ UBICACIONES:
                         ]
                         self.call_state.delivery_distance_km = delivery_calc.distance_km
                         self.call_state.delivery_fee = delivery_calc.delivery_fee
-                        self.call_state.delivery_time_minutes = (
-                            delivery_calc.estimated_time
-                        )
+                        # self.call_state.delivery_time_minutes = (
+                        #     delivery_calc.estimated_time
+                        # )
 
                         result = (
                             f"¡Perfecto! He confirmado tu dirección:\n📍 {validation_result['formatted_address']}\n\n"
                             f"📏 Distancia: {delivery_calc.distance_km} km\n"
                             f"🚚 Costo de envío: ${delivery_calc.delivery_fee:.2f}\n"
-                            f"⏰ Tiempo de entrega estimado: {delivery_calc.estimated_time} minutos"
                         )
                         self._record_tool_call(
                             "update_customer_info",
@@ -1114,7 +1326,7 @@ UBICACIONES:
                     elif delivery_calc:
                         return f"Lo siento, tu dirección está fuera de nuestra zona de entrega. La distancia es {delivery_calc.distance_km} km."
                     else:
-                        return "Pude validar tu dirección, pero no pude calcular la distancia de envío. Por favor, intenta de nuevo."
+                        return "Pude validar tu dirección, pero no pude calcular la distancia de envío. Intenta de nuevo."
                 else:
                     # Address validation failed. Provide a specific, helpful reason to the user.
                     reason = validation_result.get("reason")
@@ -1122,7 +1334,7 @@ UBICACIONES:
                         suggestion = validation_result.get("suggestion")
                         response = f"No pude encontrar un edificio o casa específica para la dirección '{delivery_address}'. "
                         if suggestion:
-                            response += f"Google sugiere que podría ser '{suggestion}'. ¿Puedes confirmar o proporcionar más detalles como un número de apartamento o una referencia?"
+                            response += f"Google Maps sugiere que podría ser '{suggestion}'. ¿Puedes confirmar o proporcionar más detalles como un número de apartamento o una referencia?"
                         else:
                             response += "¿Puedes intentar con una dirección más detallada, incluyendo referencias?"
                         return response
@@ -1133,56 +1345,6 @@ UBICACIONES:
                 return f"Guardé {', '.join(info_parts)}"
             else:
                 return "No había información para actualizar"
-
-    async def repeat_order(self) -> str:
-        """Repeat the current order back to the customer."""
-        print(f"[TOOL] repeat_order")
-
-        if not self.call_state.items:
-            result = "No hay items en la orden"
-            self._record_tool_call("repeat_order", result)
-            return "Aún no tienes productos en tu orden. ¿Qué te gustaría pedir?"
-
-        if self.restaurant_config is None:
-            return (
-                "Error: Restaurante no configurado. (whatsapp_agent_v3.py repeat_order)"
-            )
-
-        restaurant_name = self.restaurant_config["name"]
-        order_summary = f"Tu orden en {restaurant_name}:\n"
-
-        for i, item in enumerate(self.call_state.items, 1):
-            item_desc = f"{i}. {item.quantity}x {item.name}"
-            if item.description != "sin peticiones especiales":
-                item_desc += f" ({item.description})"
-            order_summary += item_desc + "\n"
-
-        # Add delivery info
-        order_summary += f"\n🚚 ENTREGA A DOMICILIO"
-
-        if self.call_state.formatted_address:
-            order_summary += f"\n📍 {self.call_state.formatted_address}"
-        elif self.call_state.delivery_address:
-            order_summary += f"\n📍 {self.call_state.delivery_address}"
-        else:
-            order_summary += f"\n📍 Dirección pendiente"
-
-        if self.call_state.delivery_distance_km:
-            order_summary += (
-                f"\n📏 Distancia: {self.call_state.delivery_distance_km} km"
-            )
-
-        if self.call_state.delivery_fee:
-            order_summary += f"\n💰 Costo de envío: ${self.call_state.delivery_fee}"
-
-        if self.call_state.delivery_time_minutes:
-            order_summary += (
-                f"\n⏰ Tiempo estimado: {self.call_state.delivery_time_minutes} minutos"
-            )
-
-        result = f"Repetí orden con {len(self.call_state.items)} items"
-        self._record_tool_call("repeat_order", result)
-        return order_summary
 
     async def confirm_order(self) -> str:
         """
@@ -1238,7 +1400,7 @@ UBICACIONES:
             self.call_state.delivery_address = None
             self.call_state.delivery_distance_km = None
             self.call_state.delivery_fee = None
-            self.call_state.delivery_time_minutes = None
+            # self.call_state.delivery_time_minutes = None
             self.call_state.formatted_address = None
             # Keep user_name and user_phone for convenience
 
@@ -1276,7 +1438,7 @@ UBICACIONES:
                 self.call_state.delivery_address = None
                 self.call_state.delivery_distance_km = None
                 self.call_state.delivery_fee = None
-                self.call_state.delivery_time_minutes = None
+                # self.call_state.delivery_time_minutes = None
                 self.call_state.formatted_address = None
 
                 result = f"Success: Order finalized with ID {order_id}."
@@ -1371,25 +1533,26 @@ UBICACIONES:
                 }
             ),
             types.FunctionDeclaration(
-                name="modify_order",
-                description="Modificar un producto existente en el pedido",
+                name="remove_modifier_from_item",
+                description="Quita modificadores de un artículo que ya está en la orden.",
                 parameters={
                     "type": "object",
                     "properties": {
-                        "item_description": {
+                        "item_id": {
                             "type": "string",
-                            "description": "Descripción del producto a modificar",
+                            "description": "El ID EXACTO del item a modificar (ej: 'pizza_planetaria').",
                         },
-                        "change": {
-                            "type": "string",
-                            "description": "Cambio a realizar",
+                        "modifier_ids": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Lista de IDs EXACTOS de modificadores a quitar que aparecen después de 'Mods:' en ORDEN ACTUAL.",
                         },
                     },
-                    "required": ["item_description", "change"],
+                    "required": ["item_id", "modifier_ids"],
                 }
             ),
             types.FunctionDeclaration(
-                name="remove_from_order",
+                name="remove_item_from_order",
                 description="Quitar productos del pedido",
                 parameters={
                     "type": "object",
@@ -1432,31 +1595,9 @@ UBICACIONES:
                 }
             ),
             types.FunctionDeclaration(
-                name="repeat_order",
-                description="Repetir el pedido actual al cliente",
-                parameters={"type": "object", "properties": {}}
-            ),
-            types.FunctionDeclaration(
                 name="confirm_order",
                 description="Confirmar y validar el pedido final",
                 parameters={"type": "object", "properties": {}}
-            ),
-            types.FunctionDeclaration(
-                name="get_available_modifiers",
-                description="Obtener opciones de modificadores disponibles para un item específico o grupo. Usar cuando el cliente pregunte por opciones disponibles y no hay PENDIENTE.",
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "item_id": {
-                            "type": "string",
-                            "description": "ID del item para ver sus opciones de modificadores (opcional)",
-                        },
-                        "group_id": {
-                            "type": "string",
-                            "description": "ID del grupo de modificadores específico (opcional)",
-                        },
-                    },
-                }
             ),
             types.FunctionDeclaration(
                 name="reset_order",
@@ -1515,12 +1656,9 @@ UBICACIONES:
                         tool_map = {
                             "add_item_to_order": self.add_item_to_order,
                             "add_modifier_to_item": self.add_modifier_to_item,
-                            "modify_order": self.modify_order,
-                            "remove_from_order": self.remove_from_order,
-                            "get_item_details": self.get_item_details,
-                            "get_available_modifiers": self.get_available_modifiers,
+                            "remove_modifier_from_item": self.remove_modifier_from_item,
+                            "remove_item_from_order": self.remove_item_from_order,
                             "update_customer_info": self.update_customer_info,
-                            "repeat_order": self.repeat_order,
                             "confirm_order": self.confirm_order,
                             "reset_order": self.reset_order,
                         }
@@ -1530,7 +1668,7 @@ UBICACIONES:
                             # Handle optional parameters
                             if function_name == "add_item_to_order" and "quantity" not in arguments:
                                 arguments["quantity"] = 1
-                            elif function_name == "remove_from_order" and "quantity" not in arguments:
+                            elif function_name == "remove_item_from_order" and "quantity" not in arguments:
                                 arguments["quantity"] = 1
                             
                             tool_result = await tool_map[function_name](**arguments)
@@ -1539,10 +1677,11 @@ UBICACIONES:
                             f"✅ TOOL RESULT | {function_name} | Result: {str(tool_result)}"
                         )
 
-                        # Check for direct response cases (e.g., address validation failure)
-                        if (
-                            function_name == "update_customer_info"
-                            and "No pude encontrar" in str(tool_result)
+                        # Check for direct response cases (e.g., address validation)
+                        if function_name == "update_customer_info" and (
+                            "No pude encontrar" in str(tool_result) or
+                            "¡Perfecto! He confirmado tu dirección:" in str(tool_result) or
+                            "Google Maps sugiere" in str(tool_result)
                         ):
                             direct_response = str(tool_result)
                             break  # Exit tool loop and respond directly
@@ -1665,7 +1804,7 @@ class MultiRestaurantConversationManager:
             "delivery_lng": call_state.delivery_lng,
             "delivery_distance_km": call_state.delivery_distance_km,
             "delivery_fee": call_state.delivery_fee,
-            "delivery_time_minutes": call_state.delivery_time_minutes,
+            # "delivery_time_minutes": call_state.delivery_time_minutes,
             "formatted_address": call_state.formatted_address,
             "payment_link": call_state.payment_link,
             "payment_id": call_state.payment_id,
@@ -1689,7 +1828,7 @@ class MultiRestaurantConversationManager:
         call_state.delivery_lng = data.get("delivery_lng")
         call_state.delivery_distance_km = data.get("delivery_distance_km")
         call_state.delivery_fee = data.get("delivery_fee")
-        call_state.delivery_time_minutes = data.get("delivery_time_minutes")
+        # call_state.delivery_time_minutes = data.get("delivery_time_minutes")
         call_state.formatted_address = data.get("formatted_address")
         call_state.payment_link = data.get("payment_link")
         call_state.payment_id = data.get("payment_id")
@@ -1714,7 +1853,9 @@ class MultiRestaurantConversationManager:
                     quantity=item_data.get("quantity"),
                     description=item_data.get("description"),
                     final_price=item_data.get("final_price"),
+                    base_price=item_data.get("base_price", item_data.get("final_price", 0)),  # Fallback for old data
                     modifier_ids=item_data.get("modifier_ids", []),
+                    modifier_prices=item_data.get("modifier_prices", {}),
                     is_complete=item_data.get("is_complete", True),
                     missing_modifiers=item_data.get("missing_modifiers", []),
                 )

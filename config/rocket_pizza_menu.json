@@ -497,8 +497,8 @@
     {
       "id": "aderezos",
       "name": "Aderezos",
-      "required": true,
-      "min_select": 2,
+      "required": false,
+      "min_select": 0,
       "max_select": 2,
       "items": [
         { "id": "chipotle", "name": "Chipotle", "price": 0 },
