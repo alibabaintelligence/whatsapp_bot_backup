@@ -457,7 +457,7 @@
           { "id": "espinacas", "name": "Espinacas", "price": 0 },
           { "id": "jalapeño", "name": "Jalapeño", "price": 0 },
           { "id": "cebolla_morada", "name": "Cebolla Morada", "price": 0 },
-          { "id": "piña", "name": "Piña", "price": 0 },
+          { "id": "pina", "name": "Piña", "price": 0 },
           { "id": "queso", "name": "Queso", "price": 0 },
           { "id": "arugula", "name": "Arugula", "price": 0 }
         ]
@@ -482,7 +482,7 @@
         { "id": "espinacas_extra", "name": "Espinacas Extra", "price": 35 },
         { "id": "jalapeño_extra", "name": "Jalapeño Extra", "price": 35 },
         { "id": "cebolla_morada_extra", "name": "Cebolla Morada Extra", "price": 35 },
-        { "id": "piña_extra", "name": "Piña Extra", "price": 35 },
+        { "id": "pina_extra", "name": "Piña Extra", "price": 35 },
         { "id": "queso_extra", "name": "Queso Extra", "price": 35 },
         { "id": "arugula_extra", "name": "Arugula Extra", "price": 35 },
         { "id": "camarones", "name": "Camarones", "price": 60 },

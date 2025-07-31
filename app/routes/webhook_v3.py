@@ -8,6 +8,8 @@ import json
 import os
 import httpx
 from typing import Optional
+import time
+import hashlib
 
 from app.db import crud, models
 from app.db.models import get_db
@@ -31,6 +33,28 @@ conversation_manager = MultiRestaurantConversationManager(
     google_api_key=GEMINI_API_KEY or "",
     persistence_path="/data/whatsapp_multi_sessions.json"
 )
+
+# Message deduplication cache - prevents processing same message multiple times
+# Format: {message_id: timestamp}
+processed_messages = {}
+DEDUPLICATION_WINDOW = 300  # 5 minutes in seconds
+
+def cleanup_old_processed_messages():
+    """Remove old entries from processed messages cache"""
+    current_time = time.time()
+    expired_ids = [msg_id for msg_id, timestamp in processed_messages.items() 
+                   if current_time - timestamp > DEDUPLICATION_WINDOW]
+    for msg_id in expired_ids:
+        del processed_messages[msg_id]
+
+def has_processed_message(message_id: str) -> bool:
+    """Check if we've already processed this message"""
+    cleanup_old_processed_messages()
+    return message_id in processed_messages
+
+def mark_message_processed(message_id: str):
+    """Mark message as processed"""
+    processed_messages[message_id] = time.time()
 
 print(f"🚀 Multi-Restaurant Webhook V3 initialized")
 print(f"📱 Configured restaurants: {', '.join(restaurant_manager.get_restaurant_names())}")
@@ -162,9 +186,26 @@ async def process_incoming_message(message: dict, phone_number_id: str, db: Sess
         message_id = message.get("id")
         timestamp = message.get("timestamp")
         
+        # Idempotency check - prevent duplicate processing
+        if message_id and has_processed_message(message_id):
+            print(f"🔄 Skipping duplicate message {message_id} from {customer_phone}")
+            return
+        elif not message_id:
+            print(f"⚠️ Message from {customer_phone} has no ID - cannot deduplicate")
+            # Create a fallback ID based on content and timestamp
+            content_hash = hashlib.md5(f"{customer_phone}_{timestamp}_{message.get('text', {}).get('body', '')}".encode()).hexdigest()[:16]
+            message_id = f"fallback_{content_hash}"
+            if has_processed_message(message_id):
+                print(f"🔄 Skipping duplicate message (fallback ID) from {customer_phone}")
+                return
+        
         if not customer_phone:
             print("❌ No customer phone number in message")
             return
+        
+        # Mark message as processed immediately to prevent race conditions
+        if message_id:
+            mark_message_processed(message_id)
         
         restaurant = restaurant_manager.get_restaurant_by_phone_id(phone_number_id)
         restaurant_name = restaurant['name'] if restaurant else 'Unknown'
@@ -219,7 +260,7 @@ async def process_incoming_message(message: dict, phone_number_id: str, db: Sess
         print(f"❌ Error processing message: {e}")
         
         # Send error response to customer
-        error_response = "Disculpa, ocurrió un error procesando tu mensaje. ¿Podrías intentar de nuevo? 😅"
+        error_response = "Disculpa, ocurrió un error procesando tu mensaje. Se reportó el error al equipo de soporte. 😅"
         try:
             if customer_phone and phone_number_id:
                 await send_whatsapp_message(phone_number_id, customer_phone, error_response)

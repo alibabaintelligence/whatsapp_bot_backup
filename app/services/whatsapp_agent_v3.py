@@ -2,6 +2,7 @@ import json
 import os
 import asyncio
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Iterable, List, Dict, Any, Optional, Tuple
 from datetime import datetime
@@ -12,6 +13,7 @@ from rapidfuzz import process
 
 from google import genai
 from google.genai import types
+from google.genai.types import FunctionCallingConfigMode
 
 from app.services.restaurant_manager import (
     get_restaurant_manager,
@@ -19,6 +21,18 @@ from app.services.restaurant_manager import (
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
+
+@dataclass
+class ActionSummary:
+    """A structured summary of a single action taken by the Logic LLM."""
+    tool_name: str
+    tool_args: Dict[str, Any]
+    tool_result: str
+
+@dataclass
+class TalkLLMInput:
+    """The complete briefing passed from the logic stage to the talk stage."""
+    executed_actions: List[ActionSummary] = field(default_factory=list)
 
 @dataclass
 class OrderItem:
@@ -67,6 +81,7 @@ class CallState:
     # payment_status: Optional[str] = None  # "pending", "paid", "failed"
     # payment_method: Optional[str] = "cash"  # "cash", "card"
     order_total: Optional[float] = None
+    order_confirmed_in_pos: bool = False  # Track if order was successfully sent to POS
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -148,7 +163,7 @@ Responde ÚNICAMENTE con el objeto JSON.
             # return json.loads(result_text)
             response = await self.gemini_client.aio.models.generate_content(
                 model=self.model_name,
-                contents=prompt,
+                contents=[types.Content(role="user", parts=[types.Part(text=prompt)])],
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
                     temperature=0.0
@@ -432,31 +447,48 @@ class WhatsAppAgent:
 
         print(f"WhatsApp Agent initialized for {self.restaurant_config['name']}")
 
-    def _build_instructions(self) -> str:
-        """
-        Builds dynamic system prompt, optimized for WhatsApp text conversation.
-        This is the key pattern from the voice agent - instructions are rebuilt on every state change.
-        """
+    def _build_logic_prompt(self) -> str:
+        """Builds the system prompt for the 'Logic LLM', focused on state, rules, and tool usage."""
         if self.restaurant_config is None:
-            return "Error: Restaurante no configurado. (whatsapp_agent_v3.py _build_instructions)"
+            return "Error: Restaurant not configured."
 
-        restaurant_name = self.restaurant_config["name"]
-        brand_voice = self.restaurant_config.get(
-            "brand_voice", "Profesional y amigable"
-        )
-        supported_order_types = self.restaurant_config.get(
-            "supported_order_types", ["pickup"]
-        )
+        # Section 1: Core Mission & Rules
+        instructions = """Eres el cerebro lógico de un sistema de pedidos de restaurante. Tu función es analizar el estado y el mensaje del usuario para decidir qué acciones tomar y qué instrucciones dar al agente de conversación.
 
-        # Section 1: Persona and Context
-        instructions = f"""Eres el WhatsApp de "{restaurant_name}".
+REGLAS FUNDAMENTALES:
+1.  **SIEMPRE RESPONDE CON LLAMADAS A HERRAMIENTAS.** No generes texto directo.
+2.  **PUEDES Y DEBES LLAMAR A MÚLTIPLES HERRAMIENTAS EN PARALELO** cuando sea necesario.
+3.  **INSTRUCCIONES AL AGENTE DE CONVERSACIÓN:** Usa `provide_direct_response_instruction` para dar instrucciones claras y estructuradas al agente que habla con el usuario. NO escribas mensajes de usuario, escribe instrucciones para el agente.
+4.  **DETECCIÓN DE INTENCIÓN:** Cuando el usuario pregunte sobre el estado del pedido ("está confirmado?", "qué falta?", "cuánto cuesta?"), SIEMPRE debes incluir una instrucción de estado completo.
+5.  **PRECISIÓN:** Usa los IDs exactos del menú y del estado del pedido.
+6.  **CONTEXTO DEL TALK LLM:** El agente de conversación YA TIENE el estado completo del pedido (items, precios, total, información faltante) pero NO TIENE EL MENÚ. Si necesitas que muestre información del menú, debes incluirla completa en tu instrucción.
+7.  **INCLUYE PRÓXIMO PASO:** En tus instrucciones al Talk LLM, SIEMPRE indica qué debe ser el próximo paso. Ejemplos: "and ask what size they want", "and request delivery address", "and ask what else they want to order".
 
-PERSONALIDAD: {brand_voice}
-Respuestas breves y concisas. Usa emojis con moderación.
+EJEMPLOS DE INSTRUCCIONES CORRECTAS:
+❌ INCORRECTO: "¿Qué tipo de refrescos te gustaría añadir? Tenemos Coca Cola..."
+✅ CORRECTO: "Ask user to specify drink types. Available options: Coca Cola Regular, Sprite, Fanta. User requested 6 drinks total."
 
-TIPOS DE PEDIDO SOPORTADOS: {', '.join(supported_order_types)}
-NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
+❌ INCORRECTO: "Tu pedido está listo"
+✅ CORRECTO: "Inform user their order is complete but NOT confirmed yet. Total: $845. Need delivery address to proceed with confirmation."
+
+✅ CORRECTO SIMPLIFICADO: "Show complete order summary with all items and total. Emphasize order is NOT confirmed yet and ask what's needed to proceed."
+✅ CORRECTO SIMPLIFICADO: "User asking about order status. Show current cart summary, what's missing, and next step to confirm."
+✅ CORRECTO CON PRÓXIMO PASO: "Added pizza to cart successfully. Ask user what size they want for their pizza."
+✅ CORRECTO CON PRÓXIMO PASO: "Item configured completely. Ask if user wants to add more items to cart."
+❌ INCORRECTO: "Show the user our pizza menu."
+
+NUEVA FUNCIONALIDAD - MODIFICADORES OPCIONALES:
+Ahora puedes agregar items CON modificadores en la misma llamada si el cliente los especifica. Ejemplos:
+• Cliente: "quiero una pizza kriptonita con orilla de queso" → `add_item_to_order('kriptonita', modifier_ids=['orilla_mozarella'])`
+• Cliente: "dame una pizza planetaria con pepperoni y jamón" → `add_item_to_order('pizza_planetaria', modifier_ids=['pepperoni', 'jamon'])`
+• El sistema procesará automáticamente los modificadores válidos y reportará éxitos/fallos
+• Si quedan modificadores requeridos pendientes, el item quedará incompleto y deberás usar `add_modifier_to_item()` después
+✅ CORRECTO CON MENÚ: "Show pizza categories: ESTELARES (pizzas especiales) - Supernova $260, Venus $260, Rocket $260. ARMA TU PIZZA (personalizable) - desde $130. Ask what interests them."
 """
+        
+        # Section 2: All logical context
+        supported_order_types = self.restaurant_config.get("supported_order_types", ["pickup"])
+        context_str = f"TIPOS DE PEDIDO SOPORTADOS: {', '.join(supported_order_types)}\n"
 
         # Menu overview with item names and prominent IDs
         menu_str = "MENÚ:\n"
@@ -465,12 +497,14 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
             items = category.get("items", [])
             if len(items) <= 8:  # Show all items if 8 or fewer
                 for item in items:
-                    menu_str += f"- {item['name']} → ID:`{item['id']}` - ${item['price']}\n"
+                    description = item.get('description', '')
+                    menu_str += f"- {item['name']} → ID:`{item['id']}` - ${item['price']} - {description}\n"
             else:  # Compact display for larger categories
                 # Show first 6 items
                 for item in items:
                 # for item in items[:6]:
-                    menu_str += f"- {item['name']} → ID:`{item['id']}` - ${item['price']}\n"
+                    description = item.get('description', '')
+                    menu_str += f"- {item['name']} → ID:`{item['id']}` - ${item['price']} - {description}\n"
                 # menu_str += f"- ...y {len(items) - 6} opciones más\n"
 
         # Section 3: Current Order State
@@ -569,16 +603,39 @@ NOTA: Por el momento, solo aceptamos pago en efectivo en la entrega.
         # else:
         #     payment_str += "Sin pago pendiente\n"
 
+        # Order status section
+        order_status_str = "\nESTADO DEL PEDIDO:\n"
+        if hasattr(self.call_state, 'order_confirmed_in_pos') and self.call_state.order_confirmed_in_pos:
+            order_status_str += "✅ CONFIRMADO - Pedido enviado a cocina\n"
+        elif self.call_state.items and not any(item.missing_modifiers for item in self.call_state.items):
+            order_status_str += "📋 LISTO PARA CONFIRMAR - Usa confirm_order() para enviar a cocina\n"
+        else:
+            order_status_str += "⏳ EN PROCESO - Falta completar modificadores\n"
+
         guidelines = f"""
 REGLAS IMPORTANTES:
 • SIEMPRE usa IDs exactos (los que están entre `backticks`)
 • Para items: usa ITEM_ID del menú (ej: `pizza_planetaria`)
 • Para modificadores: usa MODIFIER_IDs de PENDIENTE (ej: `pepperoni`, `orilla_mozarella`)
+• MAPEO DE TAMAÑOS: "grande" = `tamano_galactica`, "familiar"/"extra grande" = `tamano_universal`
+• NUNCA instruyas al agente que diga "confirmado" o "todo listo" sin que confirm_order() haya retornado success=True
 
-FLUJO:
+FLUJO DE ACCIONES:
 1. Si hay PENDIENTE → completa con `add_modifier_to_item(item_id, modifier_ids)`
-2. Cliente pide nuevo item → `add_item_to_order(item_id)`
+2. Cliente pide nuevo item:
+   - Sin modificadores → `add_item_to_order(item_id)`
+   - CON modificadores específicos → `add_item_to_order(item_id, modifier_ids=['mod1', 'mod2'])` 
+     Ejemplo: "dame una pizza kriptonita con orilla de queso" → `add_item_to_order('kriptonita', modifier_ids=['orilla_mozarella'])`
 3. Cliente quiere cambiar → `remove_modifier_from_item(item_id, modifier_ids)` o `add_modifier_to_item(item_id, modifier_ids)`
+4. Todo completo → `confirm_order()` para enviar a cocina
+
+INSTRUCCIONES DE ESTADO OBLIGATORIAS:
+Cuando el usuario pregunte sobre el pedido ("está confirmado?", "qué falta?", "cuánto es?"), usa instrucciones simplificadas como:
+• "Show complete order summary and ask what's needed to proceed" - El Talk LLM ya tiene todos los detalles
+• "User asking about confirmation status - show order state and next steps" 
+• "Display current cart with total and explain how to complete order"
+NO necesitas listar nada del estado del pedido, el Talk LLM ya los tiene en su contexto.
+SIEMPRE incluye el próximo paso en tu instrucción.
 
 UBICACIONES:
 """
@@ -589,13 +646,282 @@ UBICACIONES:
         # Combine all sections
         full_prompt = (
             instructions
+            + context_str
             + menu_str
             + order_str
             + customer_str
+            + order_status_str
             + tool_history_str
             + guidelines
         )
         return full_prompt
+    
+    def _build_order_summary_for_talk(self) -> str:
+        """Builds a detailed order summary for Talk LLM context."""
+        summary = "\nESTADO ACTUAL DEL PEDIDO:\n"
+        
+        if not self.call_state.items:
+            summary += "- Carrito vacío\n"
+        else:
+            # Calculate total
+            total = 0
+            incomplete_items = []
+            
+            summary += "ITEMS EN EL CARRITO:\n"
+            for item in self.call_state.items:
+                item_total = item.final_price * item.quantity
+                total += item_total
+                
+                # Build item description
+                desc = f"- {item.quantity}x {item.name}"
+                if item.description:
+                    desc += f" ({item.description})"
+                desc += f" - ${item.final_price}"
+                if item.quantity > 1:
+                    desc += f" c/u = ${item_total}"
+                
+                # Check if incomplete
+                if not item.is_complete and item.missing_modifiers:
+                    desc += " ⚠️ INCOMPLETO"
+                    incomplete_items.append(item)
+                
+                summary += desc + "\n"
+            
+            summary += f"\nTOTAL DEL CARRITO: ${total}\n"
+            
+            # Add delivery fee if applicable
+            if self.call_state.order_type == "delivery" and self.call_state.delivery_fee:
+                summary += f"COSTO DE ENVÍO: ${self.call_state.delivery_fee}\n"
+                summary += f"TOTAL CON ENVÍO: ${total + self.call_state.delivery_fee}\n"
+            
+            # Missing information
+            summary += "\nINFORMACIÓN FALTANTE:\n"
+            if incomplete_items:
+                for item in incomplete_items:
+                    for modifier in item.missing_modifiers:
+                        summary += f"- {item.name} necesita: {modifier['name']}\n"
+            
+            if not self.call_state.user_name:
+                summary += "- Nombre del cliente\n"
+            
+            if self.call_state.order_type == "delivery" and not self.call_state.delivery_address:
+                summary += "- Dirección de entrega\n"
+            
+            # Confirmation status
+            summary += f"\nESTADO DE CONFIRMACIÓN: "
+            if self.call_state.order_confirmed_in_pos:
+                summary += "✅ CONFIRMADO Y ENVIADO A COCINA\n"
+            else:
+                summary += "❌ NO CONFIRMADO (aún no ha sido enviado a cocina)\n"
+        
+        summary += "\n"
+        return summary
+    
+    def _fix_unicode_emojis(self, text: str) -> str:
+        """Safely convert Unicode escape sequences to proper emojis"""
+        try:
+            # Common Unicode escape patterns for emojis (single backslash format)
+            unicode_replacements = {
+                r'\\ud83d\\ude80': '🚀',  # rocket
+                r'\ud83d\ude80': '🚀',  # rocket
+                r'\\ud83d\\ude0a': '😊',  # smiling face
+                r'\ud83d\ude0a': '😊',  # smiling face
+                r'\\ud83d\\ude00': '😀',  # grinning face
+                r'\ud83d\ude00': '😀',  # grinning face
+                r'\\ud83c\\udf55': '🍕',  # pizza
+                r'\ud83c\udf55': '🍕',  # pizza
+                r'\\ud83d\\udc4b': '👋',  # waving hand
+                r'\ud83d\udc4b': '👋',  # waving hand
+                r'\\ud83d\\udc4d': '👍',  # thumbs up
+                r'\ud83d\udc4d': '👍',  # thumbs up
+                r'\\ud83d\\udccd': '📍',  # round pushpin
+                r'\ud83d\udccd': '📍',  # round pushpin
+                r'\\ud83d\\udcb0': '💰',  # money bag
+                r'\ud83d\udcb0': '💰',  # money bag
+                # Spanish accent characters
+                r'\\u00e1': 'á',          # a with accent
+                r'\\u00e9': 'é',          # e with accent  
+                r'\\u00ed': 'í',          # i with accent
+                r'\\u00f3': 'ó',          # o with accent
+                r'\\u00fa': 'ú',          # u with accent
+                r'\\u00f1': 'ñ',          # n with tilde
+                r'\\u00bf': '¿',          # inverted question mark
+                r'\\u00a1': '¡',          # inverted exclamation mark
+            }
+            
+            # Apply replacements
+            for pattern, replacement in unicode_replacements.items():
+                text = re.sub(pattern, replacement, text)
+            
+            return text
+            
+        except Exception as e:
+            print(f"⚠️ Error fixing Unicode emojis: {e}")
+            return text  # Return original text if conversion fails
+    
+    def _build_talk_prompt(self) -> str:
+        """Builds the system prompt for the 'Talk LLM', focused on persona and voice."""
+        if self.restaurant_config is None:
+            return "Error: Restaurante no configurado."
+
+        restaurant_name = self.restaurant_config["name"]
+        brand_voice = self.restaurant_config.get("brand_voice", "Profesional y amigable")
+
+        instructions = f"""Eres el asistente de conversación de WhatsApp para "{restaurant_name}".
+Tu función es interpretar las instrucciones técnicas del sistema lógico y convertirlas en respuestas naturales y amigables para el cliente.
+
+[ARQUITECTURA DEL SISTEMA]
+Trabajas con un sistema de dos etapas:
+1. **Logic LLM** (tu jefe): Analiza la situación, toma decisiones, ejecuta acciones, TIENE ACCESO AL MENÚ
+2. **Tú (Talk LLM)**: Interpretas las instrucciones del Logic LLM y las comunicas naturalmente, NO TIENES ACCESO AL MENÚ
+
+IMPORTANTE: NO tienes acceso directo al menú. Si necesitas mostrar información del menú, el Logic LLM te la proporcionará en las instrucciones.
+
+[PERSONALIDAD Y ESTILO]
+- Tono: {brand_voice}
+- Idioma: Español mexicano casual pero profesional
+- Emojis: Usa solo estos emojis seguros: 👋 😊 🍕 🚀 💰 👍 📍
+- Brevedad: Respuestas concisas pero completas
+
+[REGLAS CRÍTICAS DE COMUNICACIÓN]
+1. **NUNCA uses términos técnicos**: No digas "ID", "modifier", "tool result", etc.
+1b. **NUNCA uses códigos Unicode**: No generes \\ud83c\\udf55 o caracteres raros. Solo emojis directos.
+2. **ORDEN vs CONFIRMACIÓN**: Distingue siempre entre:
+   - "en tu carrito/pedido" = items agregados pero NO confirmados
+   - "confirmado y enviado a cocina" = SOLO después de confirmación exitosa
+3. **PALABRAS Y FRASES PROHIBIDAS QUE CONFUNDEN**:
+   - ❌ "Listo" o "Todo listo" (NUNCA)
+   - ❌ "Tu pedido está listo" (SOLO si está confirmado)
+   - ❌ "Ya solo falta X para que esté listo"
+   - ❌ "Ahora solo necesito tu nombre"
+   - ❌ "Ya casi solo las orillas para mandarlo a cocina"
+   - ❌ "Solo falta X para mandarlo a cocina"
+   - ❌ Cualquier referencia a "mandar a cocina" antes de confirmar
+   - ✅ USA: "Agregué X al carrito", "Necesito que elijas Y", "Para confirmar necesito: Z"
+4. **REGLA CRÍTICA SOBRE "COCINA"**: NUNCA menciones "enviar/mandar a cocina" hasta que el pedido esté CONFIRMADO
+   - ❌ "Solo falta X para mandarlo a cocina"
+   - ❌ "Ya casi para enviar a cocina"
+   - ✅ "Para confirmar tu pedido necesito X" (antes de confirmar)
+   - ✅ "Tu pedido fue enviado a cocina" (después de confirmar)
+5. **SIEMPRE MENCIONA PRÓXIMO PASO**: Cada respuesta DEBE terminar indicando qué sigue o qué falta
+6. **DETECCIÓN DE CONFLICTOS**: Si ves errores de herramientas pero instrucciones optimistas, prioriza los errores reales
+
+[ESCENARIOS COMUNES CON PRÓXIMO PASO]
+- **Agregar items**: "Agregué [producto] a tu carrito. ¿Qué más te gustaría pedir?"
+- **Configurar items**: "Configuré tu [pizza] con [ingredientes]. Ahora necesitas elegir [próximo modifier]."
+- **Items completos**: "Tu [pizza] está configurada en el carrito. ¿Te gustaría agregar algo más?"
+- **Pendiente info personal**: "Tu carrito está completo. Para confirmar necesito tu nombre y dirección."
+- **Errores**: "No pude hacer [X] porque [razón]. Puedes intentar [alternativa]."
+- **SOLO después de confirmar**: "¡Perfecto! Tu pedido fue confirmado y enviado a cocina."
+
+[CUANDO INTERPRETAS INSTRUCCIONES DE ESTADO]
+Si recibes instrucciones como "Show order summary" o "Display cart status":
+- USA EL CONTEXTO COMPLETO del pedido que tienes abajo
+- Lista todos los items con sus precios
+- Muestra el total actual
+- Indica claramente qué información falta
+- **MUY IMPORTANTE**: Aclara si está "en el carrito" o "confirmado"
+- Sugiere el próximo paso
+
+INSTRUCCIONES SIMPLIFICADAS QUE PUEDES RECIBIR:
+- "Show complete order summary" → Muestra todo el carrito con detalles + próximo paso
+- "User asking about confirmation status" → Enfócate en si está confirmado o no + qué falta
+- "Display current cart with total" → Lista items y total + cómo proceder
+- "Tell user what's missing" → Enfócate en información faltante + cómo completarla
+- "Show menu: [categorías/items específicos]" → La instrucción incluirá la info exacta del menú a mostrar
+
+**REGLA OBLIGATORIA**: TODA respuesta debe terminar con:
+- ¿Qué sigue? (si todo está bien)
+- ¿Qué falta? (si hay pendientes)
+- ¿Cómo proceder? (si hay errores)
+
+**EJEMPLOS DE FRASES CORRECTAS vs INCORRECTAS**:
+❌ "Ahora solo necesito tu nombre para mandarlo a cocina"
+✅ "Para confirmar tu pedido necesito tu nombre"
+
+❌ "Ya casi solo las orillas para que esté listo"  
+✅ "¿Qué tipo de orilla prefieres para tu pizza?"
+
+❌ "Solo falta la dirección para enviarlo"
+✅ "Para confirmar necesito tu dirección de entrega"
+
+❌ "Tu pedido está completo, solo confirmar"
+✅ "Tu carrito está completo. ¿Procedemos a confirmar?"
+
+[MANEJO DE CONFLICTOS]
+Si las acciones muestran errores pero las instrucciones son optimistas:
+- Prioriza los resultados reales de las herramientas
+- Comunica los errores de forma constructiva
+- Ofrece ayuda para resolverlos
+
+[ESTADO DEL PEDIDO - CONTEXTO COMPLETO]
+"""
+        
+        # Add complete order state to Talk LLM context
+        order_summary = self._build_order_summary_for_talk()
+        instructions += order_summary
+        
+        # NOTE: Talk LLM does NOT have menu context - Logic LLM provides specific menu info in instructions
+        
+        return instructions
+    
+    async def _generate_natural_response(self, briefing: TalkLLMInput, conversation_history: list) -> str:
+        """
+        Calls the 'Talk LLM' to convert a structured briefing of actions and results
+        into a natural, persona-aligned response.
+        """
+        print(f"🗣️ TALK LLM | Briefing: {briefing}")
+        
+        # 1. Build the simple, persona-focused system prompt
+        talk_system_prompt = self._build_talk_prompt()
+
+        # 2. Format the briefing into a clear prompt for the Talk LLM
+        actions_summary = []
+        for action in briefing.executed_actions:
+            # For the dummy tool, the "result" is the instruction itself.
+            if action.tool_name == "provide_direct_response_instruction":
+                actions_summary.append(f"- Instrucción a seguir: {action.tool_args.get('instruction')}")
+            else:
+                actions_summary.append(
+                    f"- Acción: {action.tool_name}({json.dumps(action.tool_args)})\n  - Resultado: {action.tool_result}"
+                )
+        
+        actions_str = "\n".join(actions_summary)
+
+        # We frame the input as a clear command to the LLM.
+        prompt_for_talk_llm = f"""
+[HISTORIAL DE CONVERSACIÓN RECIENTE]
+{json.dumps(conversation_history[-6:], indent=2)}
+
+[ACCIONES EJECUTADAS Y SUS RESULTADOS]
+{actions_str}
+
+Basado en el historial y el resultado de las acciones, comunica al usuario las acciones y estado actual.
+"""
+        
+        # 3. Call the LLM (note: NO tools are passed here)
+        try:
+            # Use a faster/cheaper model for this task
+            talk_model = "gemini-2.5-flash-lite"
+            
+            response = await self.gemini_client.aio.models.generate_content(
+                model=talk_model,
+                contents=[types.Content(role="user", parts=[types.Part(text=prompt_for_talk_llm)])],
+                config=types.GenerateContentConfig(
+                    system_instruction=talk_system_prompt,
+                    temperature=0.3  # A little creativity is good for conversation
+                ),
+            )
+            response_text = response.text.strip()
+            
+            # Convert Unicode escape sequences back to proper emojis
+            response_text = self._fix_unicode_emojis(response_text)
+            
+            return response_text
+        except Exception as e:
+            print(f"Error in Talk LLM: {e}")
+            # Fallback to a summary of results if the Talk LLM fails
+            return "\n".join([action.tool_result for action in briefing.executed_actions])
 
     def _format_pending_modifiers(self, item) -> str:
         """Format pending modifiers with their available options inline."""
@@ -747,16 +1073,18 @@ UBICACIONES:
             "delivery_fee": self.call_state.delivery_fee,
             # "payment_status": self.call_state.payment_status,
             "order_total": self.call_state.order_total,
+            "order_confirmed_in_pos": self.call_state.order_confirmed_in_pos,
             "conversation_log_count": len(self.call_state.conversation_log),
             "recent_tool_calls_count": len(self.call_state.recent_tool_calls),
         }
 
-    async def add_item_to_order(self, item_id: str, quantity: int = 1) -> str:
+    async def add_item_to_order(self, item_id: str, quantity: int = 1, modifier_ids: list = None) -> str:
         """
         Adds an item to the order. If the item has required modifiers, it's
         added as incomplete. Otherwise, it's added as complete.
+        Now supports optional modifier_ids to add modifiers in the same call.
         """
-        print(f"[TOOL] add_item_to_order: item_id='{item_id}', quantity={quantity}")
+        print(f"[TOOL] add_item_to_order: item_id='{item_id}', quantity={quantity}, modifier_ids={modifier_ids}")
         async with self.call_state._lock:
             base_item = self.validator.item_lookup.get(item_id)
             if not base_item:
@@ -814,21 +1142,104 @@ UBICACIONES:
             )
 
             self.call_state.items.append(new_item)
+            
+            # Process optional modifiers if provided
+            modifier_results = []
+            if modifier_ids:
+                # Find modifier data map
+                all_modifiers_map = {
+                    mod["id"]: mod
+                    for group in self.menu_data.get("modifier_groups", [])
+                    for mod in group.get("items", [])
+                }
+                
+                # Track group selections count
+                group_selections = {}
+                
+                for modifier_id in modifier_ids:
+                    modifier_data = all_modifiers_map.get(modifier_id)
+                    if not modifier_data:
+                        modifier_results.append(f"❌ Modificador '{modifier_id}' no encontrado")
+                        continue
+                    
+                    # Find which group this modifier belongs to
+                    modifier_group_id = None
+                    for group in self.menu_data.get("modifier_groups", []):
+                        for mod_item in group.get("items", []):
+                            if mod_item["id"] == modifier_id:
+                                modifier_group_id = group["id"]
+                                break
+                        if modifier_group_id:
+                            break
+                    
+                    if modifier_group_id:
+                        group_data = modifier_groups_map.get(modifier_group_id)
+                        if group_data:
+                            current_count = group_selections.get(modifier_group_id, 0)
+                            max_allowed = group_data.get("max_select", 1)
+                            
+                            if current_count >= max_allowed:
+                                group_name = group_data.get("name", modifier_group_id)
+                                modifier_results.append(f"❌ '{modifier_data['name']}': máximo de {max_allowed} para {group_name}")
+                                continue
+                    
+                    # Add valid modifier
+                    new_item.modifier_ids.append(modifier_id)
+                    modifier_price = modifier_data.get("price", 0)
+                    new_item.final_price += modifier_price
+                    new_item.modifier_prices[modifier_id] = modifier_price
+                    modifier_results.append(f"✅ {modifier_data['name']}")
+                    
+                    # Update group selection count
+                    if modifier_group_id:
+                        group_selections[modifier_group_id] = group_selections.get(modifier_group_id, 0) + 1
+                
+                # Update description with modifiers
+                if new_item.modifier_ids:
+                    current_mods = [
+                        all_modifiers_map[mod_id]["name"] for mod_id in new_item.modifier_ids
+                        if mod_id in all_modifiers_map
+                    ]
+                    new_item.description = ", ".join(current_mods)
+                
+                # Re-evaluate missing modifiers
+                still_missing = []
+                for group in required_modifiers:
+                    group_id = group["id"]
+                    group_data = modifier_groups_map.get(group_id)
+                    if group_data:
+                        current_selections = group_selections.get(group_id, 0)
+                        min_required = group_data.get("min_select", 1)
+                        if current_selections < min_required:
+                            still_missing.append(group)
+                
+                new_item.missing_modifiers = still_missing
+                new_item.is_complete = not bool(still_missing)
 
+            # Build result message
             if new_item.is_complete:
-                result = f"Agregué {quantity}x {base_item['name']} a tu orden."
-                self._record_tool_call("add_item_to_order", result)
-                return result
+                result = f"Successfully added {quantity}x {base_item['name']} to order."
+                if new_item.description:
+                    result += f" Con: {new_item.description}."
+                result += " Item is complete."
             else:
                 missing_list = ", ".join(
-                    [group["name"] for group in required_modifiers]
+                    [group["name"] for group in new_item.missing_modifiers]
                 )
                 result = (
-                    f"Agregué {quantity}x {base_item['name']} a tu orden. Para continuar, necesito que elijas: {missing_list}. "
-                    f"Empecemos con ¿qué {required_modifiers[0]['name'].lower()} te gustaría?"
+                    f"Added {quantity}x {base_item['name']} to order. "
                 )
-                self._record_tool_call("add_item_to_order", result)
-                return result
+                if new_item.description:
+                    result += f"Con: {new_item.description}. "
+                result += f"Item incomplete - requires: {missing_list}. "
+                result += f"Next step: configure {new_item.missing_modifiers[0]['name'].lower()}."
+            
+            # Add modifier results if any
+            if modifier_results:
+                result += "\n\nModificadores procesados:\n" + "\n".join(modifier_results)
+                
+            self._record_tool_call("add_item_to_order", result)
+            return result
 
     async def add_modifier_to_item(
         self, item_id: str, modifier_ids: list = None, modifier_id: str = None
@@ -870,6 +1281,20 @@ UBICACIONES:
             added_modifiers = []
             total_added_price = 0
             
+            # Build current group selections count before adding new modifiers
+            modifier_groups_map = {
+                mg["id"]: mg for mg in self.menu_data.get("modifier_groups", [])
+            }
+            
+            group_selections = {}
+            for mod_id in target_item.modifier_ids:
+                for group in self.menu_data.get("modifier_groups", []):
+                    for mod_item in group.get("items", []):
+                        if mod_item["id"] == mod_id:
+                            group_id = group["id"]
+                            group_selections[group_id] = group_selections.get(group_id, 0) + 1
+                            break
+
             for modifier_id in modifier_ids:
                 modifier_data = all_modifiers_map.get(modifier_id)
                 if not modifier_data:
@@ -890,9 +1315,9 @@ UBICACIONES:
                                 break
                     
                     if pending_group_modifiers:
-                        # Try fuzzy matching only within pending groups
+                        # Try fuzzy matching with lower threshold for accents
                         pending_modifier_ids = list(pending_group_modifiers.keys())
-                        result = process.extractOne(modifier_id, pending_modifier_ids, score_cutoff=60)
+                        result = process.extractOne(modifier_id, pending_modifier_ids, score_cutoff=50)
                         
                         if result:
                             suggested_id, _, _ = result
@@ -901,34 +1326,43 @@ UBICACIONES:
                     
                     return f"Error: El modificador '{modifier_id}' no existe en las opciones pendientes."
                 
-                # Add valid modifier
+                # Find which group this modifier belongs to and check max constraint
+                modifier_group_id = None
+                for group in self.menu_data.get("modifier_groups", []):
+                    for mod_item in group.get("items", []):
+                        if mod_item["id"] == modifier_id:
+                            modifier_group_id = group["id"]
+                            break
+                    if modifier_group_id:
+                        break
+                
+                if modifier_group_id:
+                    group_data = modifier_groups_map.get(modifier_group_id)
+                    if group_data:
+                        current_count = group_selections.get(modifier_group_id, 0)
+                        max_allowed = group_data.get("max_select", 1)
+                        
+                        if current_count >= max_allowed:
+                            group_name = group_data.get("name", modifier_group_id)
+                            return f"Error: Ya alcanzaste el máximo de {max_allowed} selecciones para {group_name}. No puedo agregar '{modifier_data['name']}'."
+                
+                # Add valid modifier and update count
                 target_item.modifier_ids.append(modifier_id)
                 modifier_price = modifier_data.get("price", 0)
                 target_item.final_price += modifier_price
                 target_item.modifier_prices[modifier_id] = modifier_price
                 added_modifiers.append(modifier_data["name"])
                 total_added_price += modifier_price
+                
+                # Update group selection count for next iteration
+                if modifier_group_id:
+                    group_selections[modifier_group_id] = group_selections.get(modifier_group_id, 0) + 1
 
             # Update description
             current_mods = [
                 all_modifiers_map[mod_id]["name"] for mod_id in target_item.modifier_ids
             ]
             target_item.description = ", ".join(current_mods)
-
-            # Check if the item is now complete
-            modifier_groups_map = {
-                mg["id"]: mg for mg in self.menu_data.get("modifier_groups", [])
-            }
-            
-            # Count selections per group
-            group_selections = {}
-            for mod_id in target_item.modifier_ids:
-                for group in self.menu_data.get("modifier_groups", []):
-                    for mod_item in group.get("items", []):
-                        if mod_item["id"] == mod_id:
-                            group_id = group["id"]
-                            group_selections[group_id] = group_selections.get(group_id, 0) + 1
-                            break
 
             # Keep only groups that haven't met minimum requirements
             still_missing = []
@@ -948,12 +1382,12 @@ UBICACIONES:
             if not still_missing:
                 target_item.is_complete = True
                 modifier_list = ", ".join(added_modifiers)
-                result = f"¡Listo! Terminé de configurar tu {target_item.name} con {target_item.description}."
+                result = f"Successfully configured {target_item.name} with modifiers: {target_item.description}. Item now complete."
                 self._record_tool_call("add_modifier_to_item", result)
                 return result
             else:
                 modifier_list = ", ".join(added_modifiers)
-                result = f"OK, agregué {modifier_list}."
+                result = f"Added modifiers to {target_item.name}: {modifier_list}. Still incomplete - {len(still_missing)} missing."
                 self._record_tool_call("add_modifier_to_item", result)
                 return result
 
@@ -1080,9 +1514,9 @@ UBICACIONES:
                             for item in self.call_state.items
                         ]
                     )
-                    return f"¿Cuál de estos quieres cambiar? Tienes: {items_list}"
+                    return f"Multiple items found. Available items: {items_list}"
                 else:
-                    return "Todavía no has pedido nada. ¿Qué te gustaría ordenar?"
+                    return "Error: No items in order to modify."
 
             # Apply modification
             original_description = target_item.description
@@ -1241,19 +1675,19 @@ UBICACIONES:
             target_item = find_best_match(item_description, self.call_state.items)
 
             if not target_item:
-                return "No encuentro ese producto en tu pedido. ¿Qué querías quitar?"
+                return f"Error: Item '{item_description}' not found in order."
 
             if target_item.quantity <= quantity:
                 # Remove completely
                 self.call_state.items.remove(target_item)
-                result = f"Eliminé {target_item.name} del pedido"
+                result = f"Removed {target_item.name} from order completely."
                 self._record_tool_call("remove_item_from_order", result)
                 return result
             else:
                 # Reduce quantity
                 target_item.quantity -= quantity
                 result = (
-                    f"Reduje cantidad de {target_item.name} a {target_item.quantity}"
+                    f"Reduced quantity of {target_item.name} to {target_item.quantity}"
                 )
                 self._record_tool_call("remove_item_from_order", result)
                 return result
@@ -1326,7 +1760,7 @@ UBICACIONES:
                     elif delivery_calc:
                         return f"Lo siento, tu dirección está fuera de nuestra zona de entrega. La distancia es {delivery_calc.distance_km} km."
                     else:
-                        return "Pude validar tu dirección, pero no pude calcular la distancia de envío. Intenta de nuevo."
+                        return "Address validated but delivery distance calculation failed. Retry needed."
                 else:
                     # Address validation failed. Provide a specific, helpful reason to the user.
                     reason = validation_result.get("reason")
@@ -1342,9 +1776,9 @@ UBICACIONES:
                         return f"No pude validar la dirección '{delivery_address}'. Por favor, asegúrate de que esté en el formato 'Calle Número, Colonia, Municipio'."
 
             if info_parts:
-                return f"Guardé {', '.join(info_parts)}"
+                return f"Updated customer info: {', '.join(info_parts)}"
             else:
-                return "No había información para actualizar"
+                return "No information provided to update"
 
     async def confirm_order(self) -> str:
         """
@@ -1370,7 +1804,7 @@ UBICACIONES:
         if missing_info:
             result = f"Falla: Faltan información requerida: {', '.join(missing_info)}."
             self._record_tool_call("confirm_order", result)
-            return f"Para confirmar tu orden, necesito {', '.join(missing_info)} 📝"
+            return f"Para confirmar tu orden, necesito {', '.join(missing_info)} 📝."
 
         # If all info is present, proceed with validation
         validation_result = await self.validator.validate_order(self.call_state)
@@ -1378,7 +1812,7 @@ UBICACIONES:
             errors = validation_result.get(
                 "errors", ["error de validación desconocido"]
             )
-            result = f"Hay unos problemas con tu orden, ¿me ayudas a resolverlos :)? {'; '.join(errors)}."
+            result = f"Order validation failed. Errors: {'; '.join(errors)}"
             self._record_tool_call("confirm_order", result)
             return result
 
@@ -1411,7 +1845,7 @@ UBICACIONES:
             else:
                 result = "Orden reiniciada - no había productos"
                 self._record_tool_call("reset_order", result)
-                return "✅ Listo para tomar tu orden. ¿Qué te gustaría pedir?"
+                return "Order reset successfully. Cart is now empty."
 
     async def finalize_order(self, validated_order: dict) -> str:
         """
@@ -1433,6 +1867,9 @@ UBICACIONES:
                 order_id = pos_result.get("order_id")
                 tracking_url = pos_result.get("tracking_url")
 
+                # Mark order as confirmed in POS
+                self.call_state.order_confirmed_in_pos = True
+
                 # Clear the order state after a successful submission
                 self.call_state.items.clear()
                 self.call_state.delivery_address = None
@@ -1440,6 +1877,7 @@ UBICACIONES:
                 self.call_state.delivery_fee = None
                 # self.call_state.delivery_time_minutes = None
                 self.call_state.formatted_address = None
+                self.call_state.order_confirmed_in_pos = False  # Reset for next order
 
                 result = f"Success: Order finalized with ID {order_id}."
                 self._record_tool_call("finalize_order", result)
@@ -1463,44 +1901,25 @@ UBICACIONES:
 
     async def process_message(self, message: str) -> str:
         """
-        Process incoming WhatsApp message and return response.
-        This is the main entry point that maintains the agent's pattern.
+        Processes an incoming message using a two-stage Logic LLM -> Talk LLM flow,
+        with support for parallel tool calls.
         """
-        # Log incoming message
-        self.call_state.conversation_log.append(
-            {
-                "timestamp": datetime.now().isoformat(),
-                "speaker": "user",
-                "message": message,
-            }
-        )
+        # 1. Log incoming message (no changes here)
+        self.call_state.conversation_log.append({"timestamp": datetime.now().isoformat(), "speaker": "user", "message": message})
+        print(f"💬 USER INPUT | {message}")
 
-        # Keep conversation log manageable (last 10 messages)
-        if len(self.call_state.conversation_log) > 10:
-            self.call_state.conversation_log = self.call_state.conversation_log[-10:]
-            
-        if self.call_state.items:
-            items_detail = ", ".join(
-                [f"{item.quantity}x{item.name}" for item in self.call_state.items[:2]]
-            )
-            if len(self.call_state.items) > 2:
-                items_detail += f", +{len(self.call_state.items)-2} more"
-
-        print(
-            f"💬 USER INPUT | {message}"
-        )
-
-        # Build fresh instructions with current state
-        system_prompt = self._build_instructions()
-
-        # Prepare current user message
-        current_user_message = self.call_state.conversation_log[-1]["message"]
-
-        # Create function declarations for Gemini (using proper Gemini format)
+        # =================================================================
+        # STAGE 1: LOGIC & ACTION
+        # =================================================================
+        
+        # 1A: Prepare the Logic LLM call
+        logic_system_prompt = self._build_logic_prompt()
+        
+        # Define all tools, including our new "dummy" instruction tool
         function_declarations = [
             types.FunctionDeclaration(
                 name="add_item_to_order",
-                description="Agrega un artículo al pedido. Usar cuando el cliente pide un nuevo producto.",
+                description="Agrega un artículo al pedido. Usar cuando el cliente pide un nuevo producto. Ahora puedes agregar modificadores en la misma llamada si el cliente los especifica.",
                 parameters={
                     "type": "object",
                     "properties": {
@@ -1509,6 +1928,11 @@ UBICACIONES:
                             "description": "El ID EXACTO del producto del menú (ej: 'rocket', 'pizza_planetaria'). NUNCA uses nombres, solo IDs.",
                         },
                         "quantity": {"type": "integer", "description": "Cantidad del producto (default: 1)"},
+                        "modifier_ids": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Lista opcional de IDs de modificadores si el cliente los especifica al pedir. Ej: si dice 'dame una pizza kriptonita con orilla de queso', usa ['orilla_mozarella'] o ['orilla_philadelphia']. Solo usa este parámetro si el cliente menciona modificadores específicos."
+                        }
                     },
                     "required": ["item_id"],
                 }
@@ -1604,146 +2028,133 @@ UBICACIONES:
                 description="Reiniciar la orden actual y empezar de nuevo",
                 parameters={"type": "object", "properties": {}}
             ),
+            # The new dummy tool
+            types.FunctionDeclaration(
+                name="provide_direct_response_instruction",
+                description="Usa esta herramienta cuando no se necesita ninguna otra acción o herramienta, pero necesitas comunicar algo al usuario. Por ejemplo, para responder preguntas, saludar, o informar sobre un error de comprensión.",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "instruction": {
+                            "type": "string",
+                            "description": "La instrucción clara y directa para el asistente de conversación. Describe exactamente lo que debe comunicar. Ej: 'Saluda al usuario y pregúntale qué desea ordenar.' o 'Informa al usuario que no entendiste su petición y pide que la reformule.'",
+                        },
+                    },
+                    "required": ["instruction"],
+                }
+            )
         ]
 
         # Create the tool wrapper
         tools = [types.Tool(function_declarations=function_declarations)]
-
-        try:
-
-            print(
-                f"🧠 LLM REQUEST | Message: '{current_user_message}' | State: {self._serialize_call_state_for_logging()}"
+        
+        # Configure for parallel function calling
+        tool_config = types.ToolConfig(
+            function_calling_config=types.FunctionCallingConfig(
+                mode=FunctionCallingConfigMode.ANY,
             )
+        )
 
-            # Prepare contents for the new API format
-            # System prompt should be passed separately via config
-            contents = []
-            
-            conversation_window = self.call_state.conversation_log[-7:-1] if len(self.call_state.conversation_log) > 6 else self.call_state.conversation_log[:-1]
-            
-            for msg in conversation_window:
-                role = "user" if msg["speaker"] == "user" else "model"
-                contents.append(types.Content(role=role, parts=[types.Part(text=msg["message"])]))
-            
-            # Add current message
-            contents.append(types.Content(role="user", parts=[types.Part(text=current_user_message)]))
+        # Prepare conversation history
+        conversation_window = self.call_state.conversation_log[-7:]
+        
+        # Convert conversation history to proper format for Gemini
+        contents = []
+        for msg in conversation_window:
+            role = "user" if msg["speaker"] == "user" else "model"
+            contents.append(types.Content(role=role, parts=[types.Part(text=msg["message"])]))
+        
+        # Ensure we have at least the current message
+        if not contents:
+            contents.append(types.Content(role="user", parts=[types.Part(text=message)]))
 
-            response = await self.gemini_client.aio.models.generate_content(
-                model=self.model_name,
+        print(f"🧠 LOGIC LLM REQUEST | State: {self._serialize_call_state_for_logging()}")
+        
+        try:
+            # 1B: Call the Logic LLM
+            logic_response = await self.gemini_client.aio.models.generate_content(
+                model=self.model_name, # Use the powerful model for logic
                 contents=contents,
                 config=types.GenerateContentConfig(
                     tools=tools,
-                    system_instruction=system_prompt
+                    tool_config=tool_config,
+                    system_instruction=logic_system_prompt,
+                    temperature=0.0
                 ),
             )
 
-            response_part = response.candidates[0].content.parts[0]
-            bot_response = ""
-            direct_response = None
-
-            # Check if any part contains a function call
-            has_function_call = any(part.function_call for part in response.candidates[0].content.parts)
+            # 1C: Execute the tool calls returned by the Logic LLM
+            briefing = TalkLLMInput()
+            function_calls = logic_response.candidates[0].content.parts
             
-            if has_function_call:
-                tool_responses = []
-
-                for part in response.candidates[0].content.parts:
-                    if part.function_call:
-                        function_name = part.function_call.name
-                        arguments = dict(part.function_call.args)
-                        print(f"🔧 TOOL CALL | {function_name} | Args: {arguments}")
-
-                        tool_map = {
-                            "add_item_to_order": self.add_item_to_order,
-                            "add_modifier_to_item": self.add_modifier_to_item,
-                            "remove_modifier_from_item": self.remove_modifier_from_item,
-                            "remove_item_from_order": self.remove_item_from_order,
-                            "update_customer_info": self.update_customer_info,
-                            "confirm_order": self.confirm_order,
-                            "reset_order": self.reset_order,
-                        }
-
-                        tool_result = "Error: Tool not found"
-                        if function_name in tool_map:
-                            # Handle optional parameters
-                            if function_name == "add_item_to_order" and "quantity" not in arguments:
-                                arguments["quantity"] = 1
-                            elif function_name == "remove_item_from_order" and "quantity" not in arguments:
-                                arguments["quantity"] = 1
-                            
-                            tool_result = await tool_map[function_name](**arguments)
-
-                        print(
-                            f"✅ TOOL RESULT | {function_name} | Result: {str(tool_result)}"
-                        )
-
-                        # Check for direct response cases (e.g., address validation)
-                        if function_name == "update_customer_info" and (
-                            "No pude encontrar" in str(tool_result) or
-                            "¡Perfecto! He confirmado tu dirección:" in str(tool_result) or
-                            "Google Maps sugiere" in str(tool_result)
-                        ):
-                            direct_response = str(tool_result)
-                            break  # Exit tool loop and respond directly
-
-                        tool_responses.append(
-                            types.Part(
-                                function_response=types.FunctionResponse(
-                                    name=function_name,
-                                    response={"result": str(tool_result)},
-                                )
-                            )
-                        )
-
-                if direct_response:
-                    bot_response = direct_response
-                elif tool_responses:
-                    # Send tool results back to the model to get a natural language response
-                    print(f"📞 LLM REQUEST 2 (POST-TOOL) | State: {self._serialize_call_state_for_logging()}")
-                    
-                    # Add tool responses to contents
-                    contents.append(types.Content(
-                        role="model",
-                        parts=response.candidates[0].content.parts
-                    ))
-                    contents.append(types.Content(
-                        role="user",
-                        parts=tool_responses
-                    ))
-                    
-                    final_response = await self.gemini_client.aio.models.generate_content(
-                        model=self.model_name,
-                        contents=contents,
-                        config=types.GenerateContentConfig(
-                            tools=tools,
-                            system_instruction=system_prompt
-                        ),
-                    )
-                    bot_response = final_response.text.strip() if final_response.text else ""
-
+            if not function_calls:
+                 # This is a fallback in case the LLM violates instructions and doesn't call a tool
+                print("Warning: Logic LLM did not return a function call.")
+                briefing.executed_actions.append(ActionSummary(
+                    tool_name="provide_direct_response_instruction",
+                    tool_args={"instruction": "No estoy seguro de cómo responder. Por favor, reformula tu pregunta."},
+                    tool_result="No estoy seguro de cómo responder. Por favor, reformula tu pregunta."
+                ))
             else:
-                # No tool call, just a direct text response
-                bot_response = response.text.strip() if response.text else ""
-
-            if not bot_response:
-                bot_response = "¿En qué puedo ayudarte? 😊"
-
-            # Log assistant response
-            self.call_state.conversation_log.append(
-                {
-                    "timestamp": datetime.now().isoformat(),
-                    "speaker": "assistant",
-                    "message": bot_response,
+                # This is the primary path
+                tool_map = {
+                    "add_item_to_order": self.add_item_to_order,
+                    "add_modifier_to_item": self.add_modifier_to_item,
+                    "remove_modifier_from_item": self.remove_modifier_from_item,
+                    "remove_item_from_order": self.remove_item_from_order,
+                    "update_customer_info": self.update_customer_info,
+                    "confirm_order": self.confirm_order,
+                    "reset_order": self.reset_order,
                 }
-            )
-            print(
-                f"🤖 BOT RESPONSE | {bot_response}"
-            )
-            return bot_response
+
+                for part in function_calls:
+                    if not part.function_call: continue
+
+                    fn_call = part.function_call
+                    tool_name = fn_call.name
+                    tool_args = dict(fn_call.args)
+                    
+                    print(f"🔧 EXECUTING TOOL | {tool_name} | Args: {tool_args}")
+
+                    if tool_name == "provide_direct_response_instruction":
+                        # This is our dummy tool. The "result" is just the instruction itself.
+                        tool_result = tool_args.get("instruction", "No se proporcionó instrucción.")
+                    elif tool_name in tool_map:
+                        # Handle optional parameters for specific tools
+                        if tool_name == "add_item_to_order" and "quantity" not in tool_args:
+                            tool_args["quantity"] = 1
+                        elif tool_name == "remove_item_from_order" and "quantity" not in tool_args:
+                            tool_args["quantity"] = 1
+                        
+                        # Execute the real tool
+                        tool_result = await tool_map[tool_name](**tool_args)
+                    else:
+                        tool_result = f"Error: La herramienta '{tool_name}' no fue encontrada."
+
+                    print(f"✅ TOOL RESULT | {tool_name} | Result: {str(tool_result)}")
+                    
+                    # Add the action and its result to our briefing
+                    briefing.executed_actions.append(ActionSummary(
+                        tool_name=tool_name,
+                        tool_args=tool_args,
+                        tool_result=str(tool_result)
+                    ))
+
+            # =================================================================
+            # STAGE 2: TRANSLATION & RESPONSE
+            # =================================================================
+            
+            # 2A: Call the Talk LLM with the completed briefing
+            final_bot_response = await self._generate_natural_response(briefing, self.call_state.conversation_log)
+
+            # 2B: Log and return the final response
+            self.call_state.conversation_log.append({"timestamp": datetime.now().isoformat(), "speaker": "assistant", "message": final_bot_response})
+            print(f"🤖 BOT RESPONSE | {final_bot_response}")
+            return final_bot_response
 
         except Exception as e:
-            print(f"Error processing message with Gemini: {e}")
-            return "Disculpa, tuve un problema procesando tu mensaje. ¿Podrías intentar de nuevo? 🤖"
+            logger.exception("FATAL Error in process_message loop")
+            return "Disculpa, estoy teniendo problemas técnicos en este momento. Por favor, intenta de nuevo en unos minutos. 🤖"
 
 
 class MultiRestaurantConversationManager:
@@ -1811,6 +2222,7 @@ class MultiRestaurantConversationManager:
             # "payment_status": call_state.payment_status,
             # "payment_method": call_state.payment_method,
             "order_total": call_state.order_total,
+            "order_confirmed_in_pos": call_state.order_confirmed_in_pos,
         }
 
     def _deserialize_call_state(self, data: Dict[str, Any]) -> CallState:
@@ -1835,6 +2247,7 @@ class MultiRestaurantConversationManager:
         # call_state.payment_status = data.get("payment_status")
         # call_state.payment_method = data.get("payment_method")
         call_state.order_total = data.get("order_total")
+        call_state.order_confirmed_in_pos = data.get("order_confirmed_in_pos", False)
 
         if data.get("conversation_start_time"):
             call_state.conversation_start_time = datetime.fromisoformat(
