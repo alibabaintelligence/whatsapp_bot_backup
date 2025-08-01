@@ -483,6 +483,15 @@ Ahora puedes agregar items CON modificadores en la misma llamada si el cliente l
 • Cliente: "dame una pizza planetaria con pepperoni y jamón" → `add_item_to_order('pizza_planetaria', modifier_ids=['pepperoni', 'jamon'])`
 • El sistema procesará automáticamente los modificadores válidos y reportará éxitos/fallos
 • Si quedan modificadores requeridos pendientes, el item quedará incompleto y deberás usar `add_modifier_to_item()` después
+
+IMPORTANTE - INGREDIENTES REGULARES VS EXTRAS:
+• Grupo "ingredientes": Hasta 3 ingredientes incluidos (gratis). IDs: 'pepperoni', 'jamon', 'salchicha_italiana', etc.
+• Grupo "ingredientes_extra": Para porciones adicionales ($35 c/u). IDs terminan en '_extra': 'pepperoni_extra', 'jamon_extra', etc.
+• Si el cliente quiere "doble pepperoni", agrega 'pepperoni' en ingredientes Y 'pepperoni_extra' en extras
+• Si el pedido ya tiene los 3 ingredientes incluidos y el cliente quiere agregarle más, debe usar ingredientes_extra
+• NUNCA agregues el mismo ID dos veces. Usa la versión _extra para porciones adicionales
+Y SIEMPRE SÉ BIEN EXPLÍCITO CON TU RESPUESTA Y LO QUE HICISTE, PARA QUE TALK LLM PUEDA EXPLICÁRSELO CORRECTAMENTE AL CLIENTE
+
 ✅ CORRECTO CON MENÚ: "Show pizza categories: ESTELARES (pizzas especiales) - Supernova $260, Venus $260, Rocket $260. ARMA TU PIZZA (personalizable) - desde $130. Ask what interests them."
 """
         
@@ -848,6 +857,25 @@ INSTRUCCIONES SIMPLIFICADAS QUE PUEDES RECIBIR:
 ❌ "Tu pedido está completo, solo confirmar"
 ✅ "Tu carrito está completo. ¿Procedemos a confirmar?"
 
+[SISTEMA DE INGREDIENTES - EXPLICACIÓN PARA CLIENTES]
+Cuando hables sobre ingredientes de pizzas, entiende que existen dos tipos:
+- **Ingredientes incluidos** (hasta 3 gratis): pepperoni, jamón, champiñones, etc.
+- **Ingredientes extra** (35 pesos c/u): versiones adicionales con "_extra" para más porción
+
+**CÓMO EXPLICAR AL CLIENTE**:
+✅ "Puedes elegir hasta 3 ingredientes incluidos sin costo extra"
+✅ "Si quieres doble pepperoni, el primero es gratis y el segundo cuesta $35 extra"
+✅ "Ya tienes tus 3 ingredientes incluidos. ¿Te gustaría agregar porciones extra por $35?"
+✅ "Agregué pepperoni normal y pepperoni extra para darte doble porción"
+
+❌ NO uses términos técnicos como "ingredientes_extra", "modifier group", etc.
+❌ NO digas "no puedes agregar más" sin explicar la opción de extras
+
+**ESCENARIOS COMUNES CON INGREDIENTES**:
+- Cliente pide 4+ ingredientes → Explica que 3 son gratis, los demás cuestan $35 extra
+- Cliente quiere "doble X" → Explica que se agrega X normal + X extra
+- Error de límite alcanzado → Ofrece la opción de ingredientes extra
+
 [MANEJO DE CONFLICTOS]
 Si las acciones muestran errores pero las instrucciones son optimistas:
 - Prioriza los resultados reales de las herramientas
@@ -1153,10 +1181,16 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     for mod in group.get("items", [])
                 }
                 
-                # Track group selections count
+                # Track group selections count (prevent duplicates)
                 group_selections = {}
+                processed_modifiers = set()
                 
                 for modifier_id in modifier_ids:
+                    # Skip if already processed (prevent duplicates)
+                    if modifier_id in processed_modifiers:
+                        modifier_results.append(f"❌ '{modifier_id}' ya fue agregado")
+                        continue
+                    processed_modifiers.add(modifier_id)
                     modifier_data = all_modifiers_map.get(modifier_id)
                     if not modifier_data:
                         modifier_results.append(f"❌ Modificador '{modifier_id}' no encontrado")
@@ -1287,13 +1321,17 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             }
             
             group_selections = {}
+            # Count unique modifiers per group (ignore duplicates)
+            counted_modifiers = set()
             for mod_id in target_item.modifier_ids:
-                for group in self.menu_data.get("modifier_groups", []):
-                    for mod_item in group.get("items", []):
-                        if mod_item["id"] == mod_id:
-                            group_id = group["id"]
-                            group_selections[group_id] = group_selections.get(group_id, 0) + 1
-                            break
+                if mod_id not in counted_modifiers:
+                    counted_modifiers.add(mod_id)
+                    for group in self.menu_data.get("modifier_groups", []):
+                        for mod_item in group.get("items", []):
+                            if mod_item["id"] == mod_id:
+                                group_id = group["id"]
+                                group_selections[group_id] = group_selections.get(group_id, 0) + 1
+                                break
 
             for modifier_id in modifier_ids:
                 modifier_data = all_modifiers_map.get(modifier_id)
@@ -1344,7 +1382,23 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                         
                         if current_count >= max_allowed:
                             group_name = group_data.get("name", modifier_group_id)
-                            return f"Error: Ya alcanzaste el máximo de {max_allowed} selecciones para {group_name}. No puedo agregar '{modifier_data['name']}'."
+                            # List current unique modifiers in this group
+                            current_modifiers = []
+                            unique_mods = list(set(target_item.modifier_ids))  # Remove duplicates
+                            for mod_id in unique_mods:
+                                for g in self.menu_data.get("modifier_groups", []):
+                                    for m in g.get("items", []):
+                                        if m["id"] == mod_id and g["id"] == modifier_group_id:
+                                            current_modifiers.append(m["name"])
+                                            break
+                            current_list = ", ".join(current_modifiers) if current_modifiers else "ninguno"
+                            return f"Error: Ya tienes {current_count} de {max_allowed} opciones en {group_name} ({current_list}). No puedo agregar '{modifier_data['name']}'."
+                
+                # Check if modifier already exists (prevent duplicates in regular ingredients)
+                if modifier_id in target_item.modifier_ids and modifier_group_id == "ingredientes":
+                    # For regular ingredients, suggest using extras instead
+                    extra_id = modifier_id + "_extra"
+                    return f"Ya tienes {modifier_data['name']} en tu pizza. Si quieres agregar más, usa el ingrediente extra: '{extra_id}'."
                 
                 # Add valid modifier and update count
                 target_item.modifier_ids.append(modifier_id)
@@ -1467,15 +1521,18 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             mg["id"]: mg for mg in self.menu_data.get("modifier_groups", [])
         }
         
-        # Count current selections per group
+        # Count current selections per group (unique modifiers only)
         group_selections = {}
+        counted_modifiers = set()
         for mod_id in target_item.modifier_ids:
-            for group in self.menu_data.get("modifier_groups", []):
-                for mod_item in group.get("items", []):
-                    if mod_item["id"] == mod_id:
-                        group_id = group["id"]
-                        group_selections[group_id] = group_selections.get(group_id, 0) + 1
-                        break
+            if mod_id not in counted_modifiers:
+                counted_modifiers.add(mod_id)
+                for group in self.menu_data.get("modifier_groups", []):
+                    for mod_item in group.get("items", []):
+                        if mod_item["id"] == mod_id:
+                            group_id = group["id"]
+                            group_selections[group_id] = group_selections.get(group_id, 0) + 1
+                            break
         
         # Build missing modifiers list
         missing_modifiers = []

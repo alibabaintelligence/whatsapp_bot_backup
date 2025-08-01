@@ -456,7 +456,7 @@ async def get_all_conversations():
                     "payment_id": call_state.get("payment_id"),
                     "order_total": call_state.get("order_total")
                 },
-                "conversation_log": call_state.get("conversation_log", [])[-10:]  # Last 10 messages
+                "conversation_log": call_state.get("conversation_log", [])  # All messages
             })
         
         return {
