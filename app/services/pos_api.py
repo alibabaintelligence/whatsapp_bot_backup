@@ -103,7 +103,44 @@ async def send_order_to_pos(
     call_state: CallState
 ) -> Dict[str, Any]:
     """
-    Sends a validated order to the PideDirecto POS API.
+    Routes the order to the appropriate POS system based on the restaurant.
+    """
+    # Get restaurant configuration to determine which POS to use
+    from app.services.restaurant_manager import get_restaurant_manager
+    
+    restaurant_manager = get_restaurant_manager()
+    phone_number_id = getattr(call_state, 'phone_number_id', None)
+    
+    if not phone_number_id:
+        logger.error("No phone_number_id in call_state - cannot determine restaurant")
+        return {"success": False, "error": "Cannot determine restaurant"}
+    
+    restaurant = restaurant_manager.get_restaurant_by_phone_id(phone_number_id)
+    if not restaurant:
+        logger.error(f"Unknown restaurant for phone_number_id: {phone_number_id}")
+        return {"success": False, "error": "Unknown restaurant"}
+    
+    # Route to appropriate POS based on restaurant
+    restaurant_id = restaurant.get('id')
+    logger.info(f"Routing order to {restaurant_id} POS system")
+    
+    if restaurant_id == 'rocket_pizza':
+        return await send_order_to_pidedirecto(validated_order, call_state, restaurant)
+    elif restaurant_id == 'todo_empanadas':
+        from app.services.todo_empanadas_pos import send_order_to_todo_empanadas
+        return await send_order_to_todo_empanadas(validated_order, call_state)
+    else:
+        logger.error(f"No POS integration configured for restaurant: {restaurant_id}")
+        return {"success": False, "error": f"No POS integration for {restaurant_id}"}
+
+
+async def send_order_to_pidedirecto(
+    validated_order: Dict[str, Any],
+    call_state: CallState,
+    restaurant: Dict[str, Any]
+) -> Dict[str, Any]:
+    """
+    Sends a validated order to the PideDirecto POS API (for Rocket Pizza).
     """
     api_key = os.getenv("PIDEDIRECTO_API_KEY")
     base_url = "https://api.pidedirecto.mx/pidedirectoexternal/"
@@ -147,7 +184,7 @@ async def send_order_to_pos(
 
     # 4. Build the final request payload.
     payload = {
-        "storeId": "5f60c58c-12ca-4fc9-8184-f663fa9baf00",
+        "storeId": restaurant.get('pide_directo_store_id', "5f60c58c-12ca-4fc9-8184-f663fa9baf00"),
         "customerName": call_state.user_name,
         "customerPhoneNumber": call_state.user_phone,
         "customerAddress": {

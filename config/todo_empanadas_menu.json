@@ -2,77 +2,179 @@
   "restaurant_name": "Todo Empanadas",
   "categories": [
     {
-      "name": "Empanadas Argentinas",
+      "name": "Combos",
+      "default_modifier_groups": ["empanadas_combo_2", "refresco_combo"],
       "items": [
         {
-          "id": "empanada_carne",
-          "name": "Empanada de Carne",
-          "price": 35
+          "id": "combo_con_todo",
+          "name": "Combo Con Todo",
+          "price": 139,
+          "description": "2 empanadas a elegir + papas gauchas + refresco",
+          "modifier_exceptions": {
+            "include": ["empanadas_combo_2", "refresco_combo"]
+          }
         },
         {
-          "id": "empanada_pollo",
-          "name": "Empanada de Pollo",
-          "price": 32
-        },
-        {
-          "id": "empanada_jamon_queso",
-          "name": "Empanada de Jamón y Queso",
-          "price": 30
-        },
-        {
-          "id": "empanada_humita",
-          "name": "Empanada de Humita",
-          "price": 28
-        },
-        {
-          "id": "empanada_caprese",
-          "name": "Empanada Caprese",
-          "price": 38
+          "id": "combo_goleador",
+          "name": "Combo Goleador",
+          "price": 173,
+          "description": "2 empanadas a elegir + ensalada gaucha chica + refresco",
+          "modifier_exceptions": {
+            "include": ["empanadas_combo_2", "refresco_combo"]
+          }
         }
       ]
     },
     {
-      "name": "Empanadas Mexicanas",
+      "name": "Empanadas Saladas",
       "items": [
         {
-          "id": "empanada_tinga",
-          "name": "Empanada de Tinga",
-          "price": 40
+          "id": "acelga_con_queso",
+          "name": "Acelga con Queso",
+          "price": 54
         },
         {
-          "id": "empanada_rajas_poblano",
-          "name": "Empanada de Rajas con Poblano",
-          "price": 35
+          "id": "carne_con_queso",
+          "name": "Carne con Queso",
+          "price": 54
         },
         {
-          "id": "empanada_cochinita",
-          "name": "Empanada de Cochinita Pibil",
-          "price": 42
+          "id": "carne_dulce",
+          "name": "Carne Dulce",
+          "price": 54
         },
         {
-          "id": "empanada_huitlacoche",
-          "name": "Empanada de Huitlacoche",
-          "price": 38
+          "id": "carne_picante",
+          "name": "Carne Picante",
+          "price": 54
+        },
+        {
+          "id": "carne_tradicional",
+          "name": "Carne Tradicional",
+          "price": 54
+        },
+        {
+          "id": "champinones_con_queso",
+          "name": "Champiñones con Queso",
+          "price": 54
+        },
+        {
+          "id": "chistorra_con_queso",
+          "name": "Chistorra con Queso",
+          "price": 54
+        },
+        {
+          "id": "chorizo_argentino_con_queso",
+          "name": "Chorizo Argentino con Queso",
+          "price": 54
+        },
+        {
+          "id": "empanada_quesolovers",
+          "name": "Empanada Quesolovers",
+          "price": 54,
+          "description": "Para los amantes del queso"
+        },
+        {
+          "id": "empapizza",
+          "name": "Empapizza",
+          "price": 54
+        },
+        {
+          "id": "humita",
+          "name": "Humita",
+          "price": 54
+        },
+        {
+          "id": "jamon_con_queso",
+          "name": "Jamón con Queso",
+          "price": 54
+        },
+        {
+          "id": "pepperonni_con_queso",
+          "name": "Pepperoni con Queso",
+          "price": 54
+        },
+        {
+          "id": "rajas_con_queso",
+          "name": "Rajas con Queso",
+          "price": 54
         }
       ]
     },
     {
-      "name": "Empanadas Dulces",
+      "name": "Empanada Keto",
       "items": [
         {
-          "id": "empanada_dulce_leche",
-          "name": "Empanada de Dulce de Leche",
-          "price": 25
+          "id": "empanada_keto",
+          "name": "Empanada Keto",
+          "price": 85,
+          "description": "Empanada baja en carbohidratos"
+        }
+      ]
+    },
+    {
+      "name": "Ensaladas",
+      "items": [
+        {
+          "id": "ensalada_gaucha_chica",
+          "name": "Ensalada Gaucha Chica",
+          "price": 69
         },
         {
-          "id": "empanada_manzana",
-          "name": "Empanada de Manzana",
-          "price": 22
+          "id": "ensalada_gaucha_mediana",
+          "name": "Ensalada Gaucha Mediana",
+          "price": 139
         },
         {
-          "id": "empanada_membrillo",
-          "name": "Empanada de Membrillo",
-          "price": 20
+          "id": "ensalada_gaucha_grande",
+          "name": "Ensalada Gaucha Grande",
+          "price": 215
+        }
+      ]
+    },
+    {
+      "name": "Acompañamientos",
+      "items": [
+        {
+          "id": "papas_gauchas",
+          "name": "Papas Gauchas",
+          "price": 60
+        }
+      ]
+    },
+    {
+      "name": "Lasaña",
+      "items": [
+        {
+          "id": "lasana",
+          "name": "Lasaña",
+          "price": 145
+        }
+      ]
+    },
+    {
+      "name": "Postres",
+      "items": [
+        {
+          "id": "alfajores",
+          "name": "Alfajores",
+          "price": 35
+        },
+        {
+          "id": "cheesecake_de_membrillo",
+          "name": "Cheesecake de Membrillo",
+          "price": 45
+        },
+        {
+          "id": "tiramisu",
+          "name": "Tiramisú",
+          "price": 59
+        },
+        {
+          "id": "empanada_eugenio",
+          "name": "Empanada Eugenio",
+          "price": 30,
+          "description": "Empanada dulce especial"
         }
       ]
     },
@@ -80,53 +182,77 @@
       "name": "Bebidas",
       "items": [
         {
-          "id": "mate_cocido",
-          "name": "Mate Cocido",
-          "price": 15
+          "id": "coca_cola",
+          "name": "Coca Cola",
+          "price": 25
         },
         {
-          "id": "agua_fresca",
-          "name": "Agua Fresca",
-          "price": 12
+          "id": "coca_cola_sin_azucar",
+          "name": "Coca Cola Sin Azúcar",
+          "price": 25
         },
         {
-          "id": "refresco_lata",
-          "name": "Refresco en Lata",
+          "id": "sprite",
+          "name": "Sprite",
+          "price": 25
+        },
+        {
+          "id": "fanta_naranja",
+          "name": "Fanta Naranja",
+          "price": 25
+        },
+        {
+          "id": "agua_natural",
+          "name": "Agua Natural",
           "price": 20
-        },
-        {
-          "id": "cerveza_quilmes",
-          "name": "Cerveza Quilmes",
-          "price": 35
-        }
-      ]
-    },
-    {
-      "name": "Combos",
-      "items": [
-        {
-          "id": "combo_clasico",
-          "name": "Combo Clásico (3 empanadas + bebida)",
-          "price": 110
-        },
-        {
-          "id": "combo_mixto",
-          "name": "Combo Mixto (2 saladas + 1 dulce + bebida)",
-          "price": 95
-        },
-        {
-          "id": "combo_familiar",
-          "name": "Combo Familiar (8 empanadas + 2 bebidas)",
-          "price": 280
         }
       ]
     }
   ],
+  "modifier_groups": [
+    {
+      "id": "empanadas_combo_2",
+      "name": "Elige 2 Empanadas",
+      "required": true,
+      "min_select": 2,
+      "max_select": 2,
+      "items": [
+        { "id": "acelga_con_queso", "name": "Acelga con Queso", "price": 0 },
+        { "id": "carne_con_queso", "name": "Carne con Queso", "price": 0 },
+        { "id": "carne_dulce", "name": "Carne Dulce", "price": 0 },
+        { "id": "carne_picante", "name": "Carne Picante", "price": 0 },
+        { "id": "carne_tradicional", "name": "Carne Tradicional", "price": 0 },
+        { "id": "champinones_con_queso", "name": "Champiñones con Queso", "price": 0 },
+        { "id": "chistorra_con_queso", "name": "Chistorra con Queso", "price": 0 },
+        { "id": "chorizo_argentino_con_queso", "name": "Chorizo Argentino con Queso", "price": 0 },
+        { "id": "empanada_quesolovers", "name": "Empanada Quesolovers", "price": 0 },
+        { "id": "empapizza", "name": "Empapizza", "price": 0 },
+        { "id": "humita", "name": "Humita", "price": 0 },
+        { "id": "jamon_con_queso", "name": "Jamón con Queso", "price": 0 },
+        { "id": "pepperonni_con_queso", "name": "Pepperoni con Queso", "price": 0 },
+        { "id": "rajas_con_queso", "name": "Rajas con Queso", "price": 0 }
+      ]
+    },
+    {
+      "id": "refresco_combo",
+      "name": "Elige tu Refresco",
+      "required": true,
+      "min_select": 1,
+      "max_select": 1,
+      "items": [
+        { "id": "coca_cola", "name": "Coca Cola", "price": 0 },
+        { "id": "coca_cola_sin_azucar", "name": "Coca Cola Sin Azúcar", "price": 0 },
+        { "id": "sprite", "name": "Sprite", "price": 0 },
+        { "id": "fanta_naranja", "name": "Fanta Naranja", "price": 0 },
+        { "id": "agua_natural", "name": "Agua Natural", "price": 0 }
+      ]
+    }
+  ],
   "modifiers": {
-    "extra_picante": "Extra Picante",
+    "extra_salsa": "Salsa Extra",
     "sin_cebolla": "Sin Cebolla",
+    "sin_picante": "Sin Picante",
     "extra_queso": "Extra Queso",
-    "bien_doradita": "Bien Doradita",
-    "sin_aceitunas": "Sin Aceitunas"
+    "bien_doradita": "Bien Doradita"
   }
 }

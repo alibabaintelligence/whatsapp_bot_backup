@@ -3,7 +3,6 @@ set -e
 
 echo "🚀 Starting Multi-Restaurant WhatsApp OrderBot..."
 echo "Environment variables:"
-echo "DATABASE_URL: $DATABASE_URL"
 echo "PORT: $PORT"
 echo "USE_WEBHOOK_V3: $USE_WEBHOOK_V3"
 echo "USE_WHATSAPP_AGENT_V2: $USE_WHATSAPP_AGENT_V2"
@@ -16,44 +15,6 @@ echo "🏢 Starting multi-restaurant WhatsApp bot with voice agent patterns..."
 # Create database and data directories
 mkdir -p /data
 mkdir -p /data/orders
-
-# Initialize SQLite database with basic tables if needed
-echo "🗄️ Initializing database..."
-python3 -c "
-import sqlite3
-import os
-
-db_path = '/data/orderbot.db'
-conn = sqlite3.connect(db_path)
-cursor = conn.cursor()
-
-# Create basic tables if they don't exist
-cursor.execute('''
-    CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY,
-        phone_number TEXT UNIQUE,
-        name TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    )
-''')
-
-cursor.execute('''
-    CREATE TABLE IF NOT EXISTS orders (
-        id INTEGER PRIMARY KEY,
-        order_id TEXT UNIQUE,
-        user_id INTEGER,
-        restaurant_id TEXT,
-        total_amount REAL,
-        status TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (user_id) REFERENCES users (id)
-    )
-''')
-
-conn.commit()
-conn.close()
-print('✅ Database initialized')
-"
 
 # Check restaurant configuration
 echo "🏢 Checking restaurant configuration..."

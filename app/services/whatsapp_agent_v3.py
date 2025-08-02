@@ -73,7 +73,6 @@ class CallState:
     # Delivery calculation fields
     delivery_distance_km: Optional[float] = None
     delivery_fee: Optional[float] = None
-    # delivery_time_minutes: Optional[int] = None
     formatted_address: Optional[str] = None
     # Payment tracking fields
     payment_link: Optional[str] = None
@@ -789,7 +788,7 @@ IMPORTANTE: NO tienes acceso directo al menú. Si necesitas mostrar información
 [PERSONALIDAD Y ESTILO]
 - Tono: {brand_voice}
 - Idioma: Español mexicano casual pero profesional
-- Emojis: Usa solo estos emojis seguros: 👋 😊 🍕 🚀 💰 👍 📍
+- Emojis: Usa solo estos emojis seguros: 👋 😊 🚀 💰 👍 📍
 - Brevedad: Respuestas concisas pero completas
 
 [REGLAS CRÍTICAS DE COMUNICACIÓN]
@@ -1800,9 +1799,6 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                         ]
                         self.call_state.delivery_distance_km = delivery_calc.distance_km
                         self.call_state.delivery_fee = delivery_calc.delivery_fee
-                        # self.call_state.delivery_time_minutes = (
-                        #     delivery_calc.estimated_time
-                        # )
 
                         result = (
                             f"¡Perfecto! He confirmado tu dirección:\n📍 {validation_result['formatted_address']}\n\n"
@@ -1891,7 +1887,6 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             self.call_state.delivery_address = None
             self.call_state.delivery_distance_km = None
             self.call_state.delivery_fee = None
-            # self.call_state.delivery_time_minutes = None
             self.call_state.formatted_address = None
             # Keep user_name and user_phone for convenience
 
@@ -1932,7 +1927,6 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 self.call_state.delivery_address = None
                 self.call_state.delivery_distance_km = None
                 self.call_state.delivery_fee = None
-                # self.call_state.delivery_time_minutes = None
                 self.call_state.formatted_address = None
                 self.call_state.order_confirmed_in_pos = False  # Reset for next order
 
@@ -2272,7 +2266,6 @@ class MultiRestaurantConversationManager:
             "delivery_lng": call_state.delivery_lng,
             "delivery_distance_km": call_state.delivery_distance_km,
             "delivery_fee": call_state.delivery_fee,
-            # "delivery_time_minutes": call_state.delivery_time_minutes,
             "formatted_address": call_state.formatted_address,
             "payment_link": call_state.payment_link,
             "payment_id": call_state.payment_id,
@@ -2297,7 +2290,6 @@ class MultiRestaurantConversationManager:
         call_state.delivery_lng = data.get("delivery_lng")
         call_state.delivery_distance_km = data.get("delivery_distance_km")
         call_state.delivery_fee = data.get("delivery_fee")
-        # call_state.delivery_time_minutes = data.get("delivery_time_minutes")
         call_state.formatted_address = data.get("formatted_address")
         call_state.payment_link = data.get("payment_link")
         call_state.payment_id = data.get("payment_id")

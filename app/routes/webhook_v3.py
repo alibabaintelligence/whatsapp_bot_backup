@@ -11,8 +11,6 @@ from typing import Optional
 import time
 import hashlib
 
-from app.db import crud, models
-from app.db.models import get_db
 from app.services.restaurant_manager import get_restaurant_manager
 from app.services.whatsapp_agent_v3 import MultiRestaurantConversationManager
 
@@ -126,7 +124,7 @@ async def verify_webhook(request: Request):
 
 
 @router.post("/")
-async def handle_webhook(request: Request, db: Session = Depends(get_db)):
+async def handle_webhook(request: Request):
     """Handle incoming WhatsApp messages with multi-restaurant routing"""
     try:
         body = await request.json()
@@ -161,7 +159,7 @@ async def handle_webhook(request: Request, db: Session = Depends(get_db)):
                     # Process incoming messages
                     messages = value.get("messages", [])
                     for message in messages:
-                        await process_incoming_message(message, phone_number_id, db)
+                        await process_incoming_message(message, phone_number_id)
                     
                     # Process message statuses
                     statuses = value.get("statuses", [])
@@ -178,7 +176,7 @@ async def handle_webhook(request: Request, db: Session = Depends(get_db)):
         return JSONResponse({"status": "error", "message": str(e)})
 
 
-async def process_incoming_message(message: dict, phone_number_id: str, db: Session):
+async def process_incoming_message(message: dict, phone_number_id: str):
     """Process individual incoming message for specific restaurant"""
     try:
         message_type = message.get("type")
