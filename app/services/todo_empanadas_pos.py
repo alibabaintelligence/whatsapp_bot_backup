@@ -64,6 +64,8 @@ class TodoEmpanadasOrderValidator:
         order_status = {
             "user_name": call_state.user_name,
             "user_phone": call_state.user_phone,
+            "order_type": getattr(call_state, 'order_type', 'pickup'),  # Default to pickup
+            "delivery_address": getattr(call_state, 'delivery_address', None),
             "items": []
         }
         
@@ -75,6 +77,18 @@ class TodoEmpanadasOrderValidator:
                 "modifiers": item.modifier_ids if hasattr(item, 'modifier_ids') else []
             }
             order_status["items"].append(order_item)
+        
+        # Validate delivery address if order type is delivery
+        if order_status["order_type"] == "delivery":
+            address_validation = self._validate_delivery_address(order_status["delivery_address"])
+            if not address_validation["valid"]:
+                return {
+                    "valid": False,
+                    "errors": address_validation["errors"],
+                    "validated_order": {}
+                }
+            # Store parsed address for use in order creation
+            order_status["parsed_delivery_address"] = address_validation["parsed_address"]
         
         llm_structured_order = await self._get_structured_order_from_llm(order_status)
         
@@ -160,6 +174,101 @@ SOLO RESPONDE CON EL JSON, NO COMENTARIOS NI NADA MÁS."""
         
         return menu_str
     
+    def _validate_delivery_address(self, delivery_address: Optional[str]) -> Dict[str, Any]:
+        """Validate delivery address for delivery orders - parse from formatted string"""
+        if not delivery_address:
+            return {
+                "valid": False,
+                "errors": ["Se requiere dirección de entrega para pedidos a domicilio."]
+            }
+        
+        # Parse the formatted address string into components
+        parsed_address = self._parse_formatted_address(delivery_address)
+        
+        if not parsed_address:
+            return {
+                "valid": False,
+                "errors": ["No se pudo procesar la dirección. Por favor proporciona una dirección completa."]
+            }
+        
+        # Check required fields
+        required_fields = ["street", "exterior_number", "suburb", "municipality", "zipcode"]
+        missing_fields = []
+        
+        for field in required_fields:
+            if not parsed_address.get(field):
+                field_names = {
+                    "street": "calle",
+                    "exterior_number": "número exterior", 
+                    "suburb": "colonia",
+                    "municipality": "municipio",
+                    "zipcode": "código postal"
+                }
+                missing_fields.append(field_names.get(field, field))
+        
+        if missing_fields:
+            return {
+                "valid": False,
+                "errors": [f"Faltan los siguientes datos de dirección: {', '.join(missing_fields)}"]
+            }
+        
+        return {"valid": True, "errors": [], "parsed_address": parsed_address}
+    
+    def _parse_formatted_address(self, formatted_address: str) -> Optional[Dict[str, str]]:
+        """Parse Google Maps formatted address into required components"""
+        try:
+            # Google Maps formatted address typically follows:
+            # "Street Number, Neighborhood, Municipality, State Postal Code, Country"
+            # e.g., "Av. Insurgentes Sur 1234, Del Valle, Benito Juárez, CDMX 03100, México"
+            
+            # Split by commas and clean whitespace
+            parts = [part.strip() for part in formatted_address.split(',')]
+            
+            if len(parts) < 4:
+                return None
+            
+            # Extract components
+            street_and_number = parts[0]  # "Av. Insurgentes Sur 1234"
+            suburb = parts[1]  # "Del Valle"
+            municipality = parts[2]  # "Benito Juárez"
+            
+            # Find postal code in the last parts
+            zipcode = None
+            for part in reversed(parts):
+                # Look for 5-digit postal code
+                zipcode_match = re.search(r'\b(\d{5})\b', part)
+                if zipcode_match:
+                    zipcode = zipcode_match.group(1)
+                    break
+            
+            # Extract street name and number
+            # Look for number at the end of street_and_number
+            number_match = re.search(r'(.+?)\s+(\d+[A-Za-z]*)$', street_and_number)
+            if number_match:
+                street = number_match.group(1).strip()
+                exterior_number = number_match.group(2).strip()
+            else:
+                # Fallback: treat the whole thing as street
+                street = street_and_number
+                exterior_number = "S/N"
+            
+            if not zipcode:
+                zipcode = "00000"  # Default fallback
+            
+            return {
+                "street": street,
+                "exterior_number": exterior_number,
+                "interior_number": "",  # Not usually in formatted address
+                "suburb": suburb,
+                "municipality": municipality,
+                "zipcode": zipcode,
+                "email": ""  # Optional field
+            }
+            
+        except Exception as e:
+            logger.error(f"Error parsing formatted address '{formatted_address}': {e}")
+            return None
+    
     def _verify_and_calculate_prices(self, llm_order: Dict[str, Any], order_status: Dict[str, Any]) -> Dict[str, Any]:
         """Verify IDs and calculate prices"""
         final_items = []
@@ -187,23 +296,51 @@ SOLO RESPONDE CON EL JSON, NO COMENTARIOS NI NADA MÁS."""
         if errors:
             return {"valid": False, "errors": errors, "validated_order": {}}
         
+        # Determine order_type code
+        order_type_code = "2"  # Default pickup
+        if order_status.get("order_type") == "delivery":
+            order_type_code = "3"
+        
+        # Build customer object
+        customer = {
+            "name": order_status['user_name'],
+            "phone": order_status['user_phone']
+        }
+        
+        # Add delivery address fields if delivery order
+        if order_type_code == "3" and order_status.get("parsed_delivery_address"):
+            address = order_status["parsed_delivery_address"]
+            customer.update({
+                "street": address.get("street", ""),
+                "exterior_number": address.get("exterior_number", ""),
+                "interior_number": address.get("interior_number", ""),
+                "suburb": address.get("suburb", ""),
+                "municipality": address.get("municipality", ""),
+                "zipcode": address.get("zipcode", ""),
+                "email": address.get("email", "")
+            })
+            # Add shipping charge for delivery
+            shipping_charge = 25.0
+            total_price += shipping_charge
+        
         final_order = {
             "order_id": f"TE-{datetime.now().strftime('%Y%m%d%H%M%S')}",
             "timestamp": datetime.now().isoformat(),
-            "customer": {
-                "name": order_status['user_name'],
-                "phone": order_status['user_phone']
-            },
+            "customer": customer,
             "items": final_items,
             "summary": {
-                "subtotal": total_price,
+                "subtotal": total_price - (25.0 if order_type_code == "3" else 0.0),
                 "total": total_price,
                 "items_count": sum(item['quantity'] for item in final_items)
             },
             "status": "pending",
-            "order_type": "2",
+            "order_type": order_type_code,
             "notes": ""
         }
+        
+        # Add shipping charge field for delivery orders
+        if order_type_code == "3":
+            final_order["shipping_charge"] = 25.0
         
         return {"valid": True, "errors": [], "validated_order": final_order}
 
