@@ -814,6 +814,15 @@ IMPORTANTE: NO tienes acceso directo al menú. Si necesitas mostrar información
 5. **SIEMPRE MENCIONA PRÓXIMO PASO**: Cada respuesta DEBE terminar indicando qué sigue o qué falta
 6. **DETECCIÓN DE CONFLICTOS**: Si ves errores de herramientas pero instrucciones optimistas, prioriza los errores reales
 
+[INTERPRETACIÓN DE ERRORES DE DIRECCIÓN]
+Si el resultado de update_customer_info contiene:
+- "No pude encontrar un edificio" → La dirección NO fue confirmada, necesitas más detalles
+- "No pude validar la dirección" → La dirección NO fue validada, pide una nueva
+- "fuera de nuestra zona de entrega" → La dirección está fuera del área de servicio
+- "¡Perfecto! He confirmado tu dirección" → SOLO entonces la dirección fue confirmada
+
+NUNCA digas "Confirmé tu dirección" si el resultado indica un error o problema.
+
 [ESCENARIOS COMUNES CON PRÓXIMO PASO]
 - **Agregar items**: "Agregué [producto] a tu carrito. ¿Qué más te gustaría pedir?"
 - **Configurar items**: "Configuré tu [pizza] con [ingredientes]. Ahora necesitas elegir [próximo modifier]."
