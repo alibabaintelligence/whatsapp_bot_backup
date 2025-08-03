@@ -79,7 +79,7 @@ async def interactive_address_test():
                         print(f"   delivery_lng: {validation_result['lng']}")
                         print(f"   delivery_distance_km: {delivery_calc.distance_km}")
                         print(f"   delivery_fee: {delivery_calc.delivery_fee}")
-                        print(f"   delivery_time_minutes: {delivery_calc.estimated_time}")
+                        print(f"   distance_time_minutes: {delivery_calc.estimated_time}")
                         
                         print(f"\n💬 BOT WOULD RESPOND:")
                         print(f"   '¡Perfecto! He confirmado tu dirección:'")

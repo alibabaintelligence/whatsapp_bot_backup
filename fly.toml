@@ -10,7 +10,6 @@ primary_region = 'dfw'
   dockerfile = 'Dockerfile'
 
 [env]
-  DATABASE_URL = 'sqlite:////data/orderbot.db'
   PORT = '8080'
   USE_WEBHOOK_V3 = 'true'
   USE_WHATSAPP_AGENT_V2 = 'true'

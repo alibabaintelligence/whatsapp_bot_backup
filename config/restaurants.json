@@ -7,7 +7,7 @@
       "pide_directo_store_id": "38981f83-853c-4193-a3c2-97f05582e0ad",
       "menu_file": "rocket_pizza_menu.json",
       "supported_order_types": ["delivery"],
-      "delivery_zones": ["Monterrey", "San Pedro", "Santa Catarina"],
+      "delivery_zones": ["Monterrey", "San Pedro", "Guadalupe"],
       "locations": [
         {
           "id": "rocket_brisas",
@@ -18,8 +18,27 @@
       ],
       "brand_voice": "Energético y casual",
       "greeting_style": "¡Hola! 🚀 Bienvenido a Rocket Pizza Co. Estamos listos para llevar tu pizza favorita directo a tu puerta.",
-      "order_saving_method": "rocket_pizza_pos",
-      "delivery_time": "30-45 minutos"
+      "order_saving_method": "rocket_pizza_pos"
+    },
+    "569247016266969": {
+      "id": "todo_empanadas",
+      "name": "Todo Empanadas",
+      "phone_number_id": "569247016266969",
+      "pide_directo_store_id": "todo-empanadas-store-id",
+      "menu_file": "todo_empanadas_menu.json",
+      "supported_order_types": ["delivery", "pickup"],
+      "delivery_zones": ["Monterrey", "San Pedro", "Santa Catarina"],
+      "locations": [
+        {
+          "id": "todo_empanadas_magma_towers",
+          "name": "Todo Empanadas Magma Towers",
+          "address": "Av. Cto. Frida Kahlo 2222, Valle Oriente, 66266 San Pedro Garza García, N.L.",
+          "phone": "+52 81 3548 0700"
+        }
+      ],
+      "brand_voice": "Cálido y tradicional",
+      "greeting_style": "¡Hola! 🥟 Bienvenido a Todo Empanadas. ¿Antojo de nuestras deliciosas empanadas caseras? Estamos para servirte.",
+      "order_saving_method": "todo_empanadas_pos"
     }
   }
 }

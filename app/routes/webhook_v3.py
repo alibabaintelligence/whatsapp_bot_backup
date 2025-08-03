@@ -8,9 +8,9 @@ import json
 import os
 import httpx
 from typing import Optional
+import time
+import hashlib
 
-from app.db import crud, models
-from app.db.models import get_db
 from app.services.restaurant_manager import get_restaurant_manager
 from app.services.whatsapp_agent_v3 import MultiRestaurantConversationManager
 
@@ -31,6 +31,28 @@ conversation_manager = MultiRestaurantConversationManager(
     google_api_key=GEMINI_API_KEY or "",
     persistence_path="/data/whatsapp_multi_sessions.json"
 )
+
+# Message deduplication cache - prevents processing same message multiple times
+# Format: {message_id: timestamp}
+processed_messages = {}
+DEDUPLICATION_WINDOW = 300  # 5 minutes in seconds
+
+def cleanup_old_processed_messages():
+    """Remove old entries from processed messages cache"""
+    current_time = time.time()
+    expired_ids = [msg_id for msg_id, timestamp in processed_messages.items() 
+                   if current_time - timestamp > DEDUPLICATION_WINDOW]
+    for msg_id in expired_ids:
+        del processed_messages[msg_id]
+
+def has_processed_message(message_id: str) -> bool:
+    """Check if we've already processed this message"""
+    cleanup_old_processed_messages()
+    return message_id in processed_messages
+
+def mark_message_processed(message_id: str):
+    """Mark message as processed"""
+    processed_messages[message_id] = time.time()
 
 print(f"🚀 Multi-Restaurant Webhook V3 initialized")
 print(f"📱 Configured restaurants: {', '.join(restaurant_manager.get_restaurant_names())}")
@@ -102,7 +124,7 @@ async def verify_webhook(request: Request):
 
 
 @router.post("/")
-async def handle_webhook(request: Request, db: Session = Depends(get_db)):
+async def handle_webhook(request: Request):
     """Handle incoming WhatsApp messages with multi-restaurant routing"""
     try:
         body = await request.json()
@@ -137,7 +159,7 @@ async def handle_webhook(request: Request, db: Session = Depends(get_db)):
                     # Process incoming messages
                     messages = value.get("messages", [])
                     for message in messages:
-                        await process_incoming_message(message, phone_number_id, db)
+                        await process_incoming_message(message, phone_number_id)
                     
                     # Process message statuses
                     statuses = value.get("statuses", [])
@@ -154,7 +176,7 @@ async def handle_webhook(request: Request, db: Session = Depends(get_db)):
         return JSONResponse({"status": "error", "message": str(e)})
 
 
-async def process_incoming_message(message: dict, phone_number_id: str, db: Session):
+async def process_incoming_message(message: dict, phone_number_id: str):
     """Process individual incoming message for specific restaurant"""
     try:
         message_type = message.get("type")
@@ -162,9 +184,26 @@ async def process_incoming_message(message: dict, phone_number_id: str, db: Sess
         message_id = message.get("id")
         timestamp = message.get("timestamp")
         
+        # Idempotency check - prevent duplicate processing
+        if message_id and has_processed_message(message_id):
+            print(f"🔄 Skipping duplicate message {message_id} from {customer_phone}")
+            return
+        elif not message_id:
+            print(f"⚠️ Message from {customer_phone} has no ID - cannot deduplicate")
+            # Create a fallback ID based on content and timestamp
+            content_hash = hashlib.md5(f"{customer_phone}_{timestamp}_{message.get('text', {}).get('body', '')}".encode()).hexdigest()[:16]
+            message_id = f"fallback_{content_hash}"
+            if has_processed_message(message_id):
+                print(f"🔄 Skipping duplicate message (fallback ID) from {customer_phone}")
+                return
+        
         if not customer_phone:
             print("❌ No customer phone number in message")
             return
+        
+        # Mark message as processed immediately to prevent race conditions
+        if message_id:
+            mark_message_processed(message_id)
         
         restaurant = restaurant_manager.get_restaurant_by_phone_id(phone_number_id)
         restaurant_name = restaurant['name'] if restaurant else 'Unknown'
@@ -219,7 +258,7 @@ async def process_incoming_message(message: dict, phone_number_id: str, db: Sess
         print(f"❌ Error processing message: {e}")
         
         # Send error response to customer
-        error_response = "Disculpa, ocurrió un error procesando tu mensaje. ¿Podrías intentar de nuevo? 😅"
+        error_response = "Disculpa, ocurrió un error procesando tu mensaje. Se reportó el error al equipo de soporte. 😅"
         try:
             if customer_phone and phone_number_id:
                 await send_whatsapp_message(phone_number_id, customer_phone, error_response)
@@ -415,7 +454,7 @@ async def get_all_conversations():
                     "payment_id": call_state.get("payment_id"),
                     "order_total": call_state.get("order_total")
                 },
-                "conversation_log": call_state.get("conversation_log", [])[-10:]  # Last 10 messages
+                "conversation_log": call_state.get("conversation_log", [])  # All messages
             })
         
         return {
@@ -574,6 +613,123 @@ async def get_conversation_tools(phone_number: str):
             "status": "success",
             "phone_number": phone_number,
             "sessions": phone_sessions
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@router.get("/restaurants/{restaurant_id}/conversations")
+async def get_conversations_by_restaurant(restaurant_id: str):
+    """Get all conversations for a specific restaurant"""
+    try:
+        restaurant = restaurant_manager.get_restaurant_by_id(restaurant_id)
+        if not restaurant:
+            raise HTTPException(status_code=404, detail=f"Restaurant '{restaurant_id}' not found")
+        
+        phone_number_id = restaurant['phone_number_id']
+        conversations = []
+        
+        for session_key, session_data in conversation_manager.sessions.items():
+            # Check if this session belongs to the restaurant
+            if session_key.endswith(f":{phone_number_id}"):
+                phone_number, _ = session_key.split(":")
+                call_state = session_data.get("call_state", {})
+                
+                conversations.append({
+                    "session_key": session_key,
+                    "phone_number": phone_number,
+                    "restaurant": restaurant['name'],
+                    "restaurant_id": restaurant_id,
+                    "last_activity": session_data.get("last_activity"),
+                    "order_state": {
+                        "items_count": len(call_state.get("items", [])),
+                        "items": call_state.get("items", []),
+                        "customer_name": call_state.get("user_name"),
+                        "order_type": call_state.get("order_type"),
+                        "delivery_address": call_state.get("delivery_address"),
+                        "payment_status": call_state.get("payment_status"),
+                        "payment_id": call_state.get("payment_id"),
+                        "order_total": call_state.get("order_total")
+                    },
+                    "conversation_log": call_state.get("conversation_log", [])
+                })
+        
+        return {
+            "status": "success",
+            "restaurant": restaurant['name'],
+            "restaurant_id": restaurant_id,
+            "total_conversations": len(conversations),
+            "conversations": conversations
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@router.delete("/restaurants/{restaurant_id}/conversations")
+async def delete_conversations_by_restaurant(restaurant_id: str):
+    """Delete all conversations for a specific restaurant"""
+    try:
+        restaurant = restaurant_manager.get_restaurant_by_id(restaurant_id)
+        if not restaurant:
+            raise HTTPException(status_code=404, detail=f"Restaurant '{restaurant_id}' not found")
+        
+        phone_number_id = restaurant['phone_number_id']
+        deleted_sessions = []
+        
+        # Find all sessions for this restaurant
+        to_delete = []
+        for session_key in conversation_manager.sessions:
+            if session_key.endswith(f":{phone_number_id}"):
+                to_delete.append(session_key)
+        
+        # Delete the sessions
+        for session_key in to_delete:
+            del conversation_manager.sessions[session_key]
+            deleted_sessions.append(session_key)
+        
+        if deleted_sessions:
+            conversation_manager._save_sessions()
+        
+        return {
+            "status": "success",
+            "restaurant": restaurant['name'],
+            "restaurant_id": restaurant_id,
+            "deleted_sessions": deleted_sessions,
+            "deleted_count": len(deleted_sessions)
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@router.delete("/restaurants/{restaurant_id}/conversations/{phone_number}")
+async def delete_specific_conversation_by_restaurant(restaurant_id: str, phone_number: str):
+    """Delete a specific conversation for a restaurant"""
+    try:
+        restaurant = restaurant_manager.get_restaurant_by_id(restaurant_id)
+        if not restaurant:
+            raise HTTPException(status_code=404, detail=f"Restaurant '{restaurant_id}' not found")
+        
+        phone_number_id = restaurant['phone_number_id']
+        session_key = f"{phone_number}:{phone_number_id}"
+        
+        if session_key not in conversation_manager.sessions:
+            raise HTTPException(status_code=404, detail=f"No conversation found for phone number '{phone_number}' in restaurant '{restaurant['name']}'")
+        
+        del conversation_manager.sessions[session_key]
+        conversation_manager._save_sessions()
+        
+        return {
+            "status": "success",
+            "restaurant": restaurant['name'],
+            "restaurant_id": restaurant_id,
+            "phone_number": phone_number,
+            "deleted_session": session_key
         }
     except HTTPException:
         raise
