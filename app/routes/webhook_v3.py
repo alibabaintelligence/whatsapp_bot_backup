@@ -618,3 +618,120 @@ async def get_conversation_tools(phone_number: str):
         raise
     except Exception as e:
         return {"status": "error", "message": str(e)}
+
+
+@router.get("/restaurants/{restaurant_id}/conversations")
+async def get_conversations_by_restaurant(restaurant_id: str):
+    """Get all conversations for a specific restaurant"""
+    try:
+        restaurant = restaurant_manager.get_restaurant_by_id(restaurant_id)
+        if not restaurant:
+            raise HTTPException(status_code=404, detail=f"Restaurant '{restaurant_id}' not found")
+        
+        phone_number_id = restaurant['phone_number_id']
+        conversations = []
+        
+        for session_key, session_data in conversation_manager.sessions.items():
+            # Check if this session belongs to the restaurant
+            if session_key.endswith(f":{phone_number_id}"):
+                phone_number, _ = session_key.split(":")
+                call_state = session_data.get("call_state", {})
+                
+                conversations.append({
+                    "session_key": session_key,
+                    "phone_number": phone_number,
+                    "restaurant": restaurant['name'],
+                    "restaurant_id": restaurant_id,
+                    "last_activity": session_data.get("last_activity"),
+                    "order_state": {
+                        "items_count": len(call_state.get("items", [])),
+                        "items": call_state.get("items", []),
+                        "customer_name": call_state.get("user_name"),
+                        "order_type": call_state.get("order_type"),
+                        "delivery_address": call_state.get("delivery_address"),
+                        "payment_status": call_state.get("payment_status"),
+                        "payment_id": call_state.get("payment_id"),
+                        "order_total": call_state.get("order_total")
+                    },
+                    "conversation_log": call_state.get("conversation_log", [])
+                })
+        
+        return {
+            "status": "success",
+            "restaurant": restaurant['name'],
+            "restaurant_id": restaurant_id,
+            "total_conversations": len(conversations),
+            "conversations": conversations
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@router.delete("/restaurants/{restaurant_id}/conversations")
+async def delete_conversations_by_restaurant(restaurant_id: str):
+    """Delete all conversations for a specific restaurant"""
+    try:
+        restaurant = restaurant_manager.get_restaurant_by_id(restaurant_id)
+        if not restaurant:
+            raise HTTPException(status_code=404, detail=f"Restaurant '{restaurant_id}' not found")
+        
+        phone_number_id = restaurant['phone_number_id']
+        deleted_sessions = []
+        
+        # Find all sessions for this restaurant
+        to_delete = []
+        for session_key in conversation_manager.sessions:
+            if session_key.endswith(f":{phone_number_id}"):
+                to_delete.append(session_key)
+        
+        # Delete the sessions
+        for session_key in to_delete:
+            del conversation_manager.sessions[session_key]
+            deleted_sessions.append(session_key)
+        
+        if deleted_sessions:
+            conversation_manager._save_sessions()
+        
+        return {
+            "status": "success",
+            "restaurant": restaurant['name'],
+            "restaurant_id": restaurant_id,
+            "deleted_sessions": deleted_sessions,
+            "deleted_count": len(deleted_sessions)
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@router.delete("/restaurants/{restaurant_id}/conversations/{phone_number}")
+async def delete_specific_conversation_by_restaurant(restaurant_id: str, phone_number: str):
+    """Delete a specific conversation for a restaurant"""
+    try:
+        restaurant = restaurant_manager.get_restaurant_by_id(restaurant_id)
+        if not restaurant:
+            raise HTTPException(status_code=404, detail=f"Restaurant '{restaurant_id}' not found")
+        
+        phone_number_id = restaurant['phone_number_id']
+        session_key = f"{phone_number}:{phone_number_id}"
+        
+        if session_key not in conversation_manager.sessions:
+            raise HTTPException(status_code=404, detail=f"No conversation found for phone number '{phone_number}' in restaurant '{restaurant['name']}'")
+        
+        del conversation_manager.sessions[session_key]
+        conversation_manager._save_sessions()
+        
+        return {
+            "status": "success",
+            "restaurant": restaurant['name'],
+            "restaurant_id": restaurant_id,
+            "phone_number": phone_number,
+            "deleted_session": session_key
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"status": "error", "message": str(e)}

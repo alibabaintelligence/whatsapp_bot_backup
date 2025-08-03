@@ -1,5 +1,5 @@
 from app.routes import webhook_v3
-from app.routes import orders
+# from app.routes import orders  # Commented out - orders endpoint not needed for webhook functionality
 from fastapi import FastAPI, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 import os
@@ -59,7 +59,7 @@ async def log_requests(request: Request, call_next):
     return response
 
 
-app.include_router(orders.router)
+# app.include_router(orders.router)  # Commented out - orders endpoint not needed
 
 
 @app.get("/webhook")
