@@ -74,6 +74,8 @@ class CallState:
     delivery_distance_km: Optional[float] = None
     delivery_fee: Optional[float] = None
     formatted_address: Optional[str] = None
+    # Suggested address from Google Maps (for when validation fails but has suggestion)
+    suggested_address: Optional[str] = None
     # Payment tracking fields
     payment_link: Optional[str] = None
     payment_id: Optional[str] = None
@@ -593,6 +595,10 @@ Y SIEMPRE SÉ BIEN EXPLÍCITO CON TU RESPUESTA Y LO QUE HICISTE, PARA QUE TALK L
                     )
                 if self.call_state.delivery_fee:
                     customer_str += f"Costo de envío: ${self.call_state.delivery_fee}\n"
+            elif self.call_state.suggested_address:
+                customer_str += f"🔍 DIRECCIÓN SUGERIDA PENDIENTE: '{self.call_state.suggested_address}'\n"
+                customer_str += "    ⚠️ Usuario debe confirmar si esta dirección es correcta\n"
+                customer_str += "    💡 Si usuario confirma → usa confirm_suggested_address()\n"
 
         # Section 5: Recent Tool Calls (provides conversation continuity)
         tool_history_str = "\nACCIONES RECIENTES:\n"
@@ -635,7 +641,8 @@ FLUJO DE ACCIONES:
    - CON modificadores específicos → `add_item_to_order(item_id, modifier_ids=['mod1', 'mod2'])` 
      Ejemplo: "dame una pizza kriptonita con orilla de queso" → `add_item_to_order('kriptonita', modifier_ids=['orilla_mozarella'])`
 3. Cliente quiere cambiar → `remove_modifier_from_item(item_id, modifier_ids)` o `add_modifier_to_item(item_id, modifier_ids)`
-4. Todo completo → `confirm_order()` para enviar a cocina
+4. DIRECCIÓN SUGERIDA: Si hay DIRECCIÓN SUGERIDA PENDIENTE y usuario confirma → `confirm_suggested_address()`
+5. Todo completo → `confirm_order()` para enviar a cocina
 
 INSTRUCCIONES DE ESTADO OBLIGATORIAS:
 Cuando el usuario pregunte sobre el pedido ("está confirmado?", "qué falta?", "cuánto es?"), usa instrucciones simplificadas como:
@@ -1201,7 +1208,37 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     processed_modifiers.add(modifier_id)
                     modifier_data = all_modifiers_map.get(modifier_id)
                     if not modifier_data:
-                        modifier_results.append(f"❌ Modificador '{modifier_id}' no encontrado")
+                        # Try fuzzy matching for auto-correction
+                        from rapidfuzz import process
+                        
+                        # Create search options with both IDs and display names
+                        search_options = {}
+                        for mod_id, mod_data in all_modifiers_map.items():
+                            search_options[mod_id] = mod_id  # ID -> ID
+                            search_options[mod_data['name'].lower()] = mod_id  # Name -> ID
+                        
+                        search_keys = list(search_options.keys())
+                        result = process.extractOne(modifier_id.lower(), search_keys, score_cutoff=70)
+                        
+                        if result:
+                            matched_key, score, _ = result
+                            suggested_id = search_options[matched_key]
+                            
+                            # Auto-correct if high confidence match
+                            if score >= 85:
+                                original_modifier_id = modifier_id
+                                modifier_id = suggested_id
+                                modifier_data = all_modifiers_map.get(modifier_id)
+                                modifier_results.append(f"✅ Auto-corregido: '{original_modifier_id}' → '{modifier_data['name']}'")
+                                print(f"🔧 AUTO-CORRECTED in add_item: '{original_modifier_id}' → '{modifier_id}' (score: {score})")
+                            else:
+                                modifier_results.append(f"❌ '{modifier_id}' no encontrado. ¿Quisiste decir '{suggested_id}'?")
+                                continue
+                        else:
+                            modifier_results.append(f"❌ Modificador '{modifier_id}' no encontrado")
+                            continue
+                        
+                    if not modifier_data:
                         continue
                     
                     # Find which group this modifier belongs to
@@ -1361,16 +1398,34 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                                 break
                     
                     if pending_group_modifiers:
-                        # Try fuzzy matching with lower threshold for accents
-                        pending_modifier_ids = list(pending_group_modifiers.keys())
-                        result = process.extractOne(modifier_id, pending_modifier_ids, score_cutoff=50)
+                        # Try fuzzy matching against both IDs and display names
+                        # Create a map for both ID and name matching
+                        search_options = {}
+                        for mod_id, mod_info in pending_group_modifiers.items():
+                            search_options[mod_id] = mod_id  # ID -> ID
+                            search_options[mod_info['name'].lower()] = mod_id  # Name -> ID
+                        
+                        # Try matching with lower threshold for accents/tildes
+                        search_keys = list(search_options.keys())
+                        result = process.extractOne(modifier_id.lower(), search_keys, score_cutoff=70)
                         
                         if result:
-                            suggested_id, _, _ = result
-                            suggested_info = pending_group_modifiers[suggested_id]
-                            return f"Error: El modificador '{modifier_id}' no existe. ¿Quisiste decir '{suggested_id}' ({suggested_info['name']}) de {suggested_info['group']}?"
+                            matched_key, score, _ = result
+                            suggested_id = search_options[matched_key]
+                            
+                            # If we have a good match (score >= 85), auto-correct and continue
+                            if score >= 85:
+                                original_modifier_id = modifier_id
+                                modifier_id = suggested_id  # Use the corrected ID
+                                modifier_data = all_modifiers_map.get(modifier_id)
+                                print(f"🔧 AUTO-CORRECTED: '{original_modifier_id}' → '{modifier_id}' (score: {score})")
+                            else:
+                                # Lower score, ask for confirmation
+                                suggested_info = pending_group_modifiers[suggested_id]
+                                return f"Error: El modificador '{modifier_id}' no existe. ¿Quisiste decir '{suggested_id}' ({suggested_info['name']}) de {suggested_info['group']}?"
                     
-                    return f"Error: El modificador '{modifier_id}' no existe en las opciones pendientes."
+                    if not modifier_data:
+                        return f"Error: El modificador '{modifier_id}' no existe en las opciones pendientes."
                 
                 # Find which group this modifier belongs to and check max constraint
                 modifier_group_id = None
@@ -1830,7 +1885,9 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                         suggestion = validation_result.get("suggestion")
                         response = f"No pude encontrar un edificio o casa específica para la dirección '{delivery_address}'. "
                         if suggestion:
-                            response += f"Google Maps sugiere que podría ser '{suggestion}'. ¿Puedes confirmar o proporcionar más detalles como un número de apartamento o una referencia?"
+                            # Save the suggested address for potential confirmation
+                            self.call_state.suggested_address = suggestion
+                            response += f"Google Maps sugiere que podría ser '{suggestion}'. ¿Es esta la dirección correcta?"
                         else:
                             response += "¿Puedes intentar con una dirección más detallada, incluyendo referencias?"
                         return response
@@ -1841,6 +1898,71 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 return f"Updated customer info: {', '.join(info_parts)}"
             else:
                 return "No information provided to update"
+
+    async def _validate_suggested_address(self, suggested_address: str) -> Optional[Dict[str, Any]]:
+        """Validate a suggested address that was previously saved."""
+        from app.services.maps_service import get_maps_service
+
+        maps_service = get_maps_service()
+        
+        validation_result = await maps_service.validate_address(suggested_address)
+        
+        if validation_result.get("success"):
+            delivery_calc = await maps_service.calculate_delivery(
+                validation_result["lat"], validation_result["lng"]
+            )
+
+            if delivery_calc and delivery_calc.is_within_zone:
+                # Save the validated address
+                self.call_state.delivery_address = validation_result["formatted_address"]
+                self.call_state.delivery_lat = validation_result["lat"]
+                self.call_state.delivery_lng = validation_result["lng"]
+                self.call_state.formatted_address = validation_result["formatted_address"]
+                self.call_state.delivery_distance_km = delivery_calc.distance_km
+                self.call_state.delivery_fee = delivery_calc.delivery_fee
+
+                result = (
+                    f"¡Perfecto! He confirmado tu dirección:\n📍 {validation_result['formatted_address']}\n\n"
+                    f"📏 Distancia: {delivery_calc.distance_km} km\n"
+                    f"🚚 Costo de envío: ${delivery_calc.delivery_fee:.2f}\n"
+                )
+                
+                self._record_tool_call(
+                    "validate_suggested_address",
+                    f"Dirección sugerida confirmada: {validation_result['formatted_address']}",
+                )
+                
+                return {
+                    "success": True,
+                    "message": result
+                }
+            elif delivery_calc:
+                return {
+                    "success": False,
+                    "message": f"Lo siento, esa dirección está fuera de nuestra zona de entrega. La distancia es {delivery_calc.distance_km} km."
+                }
+        
+        return {
+            "success": False,
+            "message": "No pude validar esa dirección. Por favor proporciona una dirección más específica."
+        }
+
+    async def confirm_suggested_address(self) -> str:
+        """Confirm a previously suggested address from Google Maps."""
+        print(f"[TOOL] confirm_suggested_address")
+        
+        if not self.call_state.suggested_address:
+            return "Error: No hay ninguna dirección sugerida para confirmar."
+        
+        # Validate the suggested address
+        validation_result = await self._validate_suggested_address(self.call_state.suggested_address)
+        
+        if validation_result and validation_result.get("success"):
+            # Clear the suggested address since we're now using it
+            self.call_state.suggested_address = None
+            return validation_result.get("message", "¡Perfecto! He confirmado tu dirección.")
+        else:
+            return validation_result.get("message", "Hubo un problema validando esa dirección. ¿Puedes proporcionar una dirección más específica?")
 
     async def confirm_order(self) -> str:
         """
@@ -2079,6 +2201,11 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 }
             ),
             types.FunctionDeclaration(
+                name="confirm_suggested_address",
+                description="Confirma una dirección que fue sugerida previamente por Google Maps cuando la validación original falló. SOLO usa esta herramienta cuando el usuario confirma que la dirección sugerida es correcta.",
+                parameters={"type": "object", "properties": {}}
+            ),
+            types.FunctionDeclaration(
                 name="confirm_order",
                 description="Confirmar y validar el pedido final",
                 parameters={"type": "object", "properties": {}}
@@ -2163,6 +2290,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     "remove_modifier_from_item": self.remove_modifier_from_item,
                     "remove_item_from_order": self.remove_item_from_order,
                     "update_customer_info": self.update_customer_info,
+                    "confirm_suggested_address": self.confirm_suggested_address,
                     "confirm_order": self.confirm_order,
                     "reset_order": self.reset_order,
                 }
