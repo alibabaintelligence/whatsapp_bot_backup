@@ -5,6 +5,7 @@ import json
 import os
 import asyncio
 import aiohttp
+import httpx
 import logging
 from typing import Dict, Any, Optional, Tuple
 from dataclasses import dataclass
@@ -220,6 +221,61 @@ class MapsService:
             lng=lng,
             has_issues=False # This is handled in the validation step.
         )
+
+async def reverse_geocode_location(latitude: float, longitude: float) -> Optional[Dict[str, Any]]:
+    """
+    Reverse geocode coordinates to get a formatted address
+    
+    Args:
+        latitude: Location latitude
+        longitude: Location longitude
+        
+    Returns:
+        Dictionary with success status and formatted_address if successful
+    """
+    api_key = os.getenv("GOOGLE_MAPS_API_KEY")
+    if not api_key:
+        logger.error("Google Maps API key not configured for reverse geocoding")
+        return {"success": False, "error": "API key not configured"}
+    
+    url = "https://maps.googleapis.com/maps/api/geocode/json"
+    
+    params = {
+        "latlng": f"{latitude},{longitude}",
+        "key": api_key,
+        "language": "es",  # Spanish results
+        "region": "mx"     # Mexico region
+    }
+    
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.get(url, params=params)
+            response.raise_for_status()
+            data = response.json()
+            
+            if data["status"] == "OK" and data["results"]:
+                # Get the most detailed address (usually the first result)
+                formatted_address = data["results"][0]["formatted_address"]
+                
+                logger.info(f"Reverse geocoded {latitude},{longitude} -> {formatted_address}")
+                
+                return {
+                    "success": True,
+                    "formatted_address": formatted_address,
+                    "latitude": latitude,
+                    "longitude": longitude
+                }
+            else:
+                logger.warning(f"Reverse geocoding failed: {data.get('status', 'Unknown error')}")
+                return {"success": False, "error": data.get("status", "Unknown error")}
+                
+    except httpx.HTTPStatusError as e:
+        logger.error(f"HTTP error during reverse geocoding: {e.response.status_code} - {e.response.text}")
+        return {"success": False, "error": "HTTP error"}
+    except Exception as e:
+        logger.error(f"Unexpected error during reverse geocoding: {e}", exc_info=True)
+        return {"success": False, "error": "Unexpected error"}
+
 
 # Global instance
 _maps_service = None

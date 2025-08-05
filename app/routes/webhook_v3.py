@@ -215,20 +215,46 @@ async def process_incoming_message(message: dict, phone_number_id: str):
         except Exception as e:
             print(f"⚠️ Could not mark as read/typing: {e}")
 
-        # Only process text messages
-        if message_type != "text":
+        # Process text and location messages
+        if message_type == "text":
+            # Extract message text
+            text_content = message.get("text", {})
+            message_body = text_content.get("body", "").strip()
+            
+            if not message_body:
+                print(f"⚠️ {customer_phone} → {restaurant_name}: empty message")
+                return
+                
+        elif message_type == "location":
+            # Extract location data
+            location_data = message.get("location", {})
+            latitude = location_data.get("latitude")
+            longitude = location_data.get("longitude")
+            address = location_data.get("address", "")
+            name = location_data.get("name", "")
+            
+            if not latitude or not longitude:
+                print(f"⚠️ {customer_phone} → {restaurant_name}: location missing coordinates")
+                error_response = "No pude obtener las coordenadas de tu ubicación. ¿Podrías enviarla de nuevo? 📍"
+                await send_whatsapp_message(phone_number_id, customer_phone, error_response)
+                return
+            
+            # Format location as text for processing
+            location_parts = []
+            if name:
+                location_parts.append(f"📍 {name}")
+            if address:
+                location_parts.append(f"🏠 {address}")
+            location_parts.append(f"📐 {latitude}, {longitude}")
+            
+            message_body = f"[UBICACIÓN] {' | '.join(location_parts)}"
+            print(f"📍 {customer_phone} → {restaurant_name}: location shared - {latitude}, {longitude}")
+            
+        else:
             print(f"⚠️ {customer_phone} → {restaurant_name}: unsupported type '{message_type}'")
             
-            unsupported_response = f"Hola! 😊 Por ahora solo puedo procesar mensajes de texto. ¿Podrías escribir tu pedido?"
+            unsupported_response = f"Hola! 😊 Solo puedo procesar mensajes de texto y ubicaciones. ¿Podrías escribir tu pedido o enviar tu ubicación? 📍"
             await send_whatsapp_message(phone_number_id, customer_phone, unsupported_response)
-            return
-        
-        # Extract message text
-        text_content = message.get("text", {})
-        message_body = text_content.get("body", "").strip()
-        
-        if not message_body:
-            print(f"⚠️ {customer_phone} → {restaurant_name}: empty message")
             return
         
         # print(f"💬 {customer_phone} → {restaurant_name}: '{message_body}'")

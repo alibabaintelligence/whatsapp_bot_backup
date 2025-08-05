@@ -8,6 +8,7 @@ from typing import Iterable, List, Dict, Any, Optional, Tuple
 from datetime import datetime
 from pathlib import Path
 import uuid
+import pytz
 
 from rapidfuzz import process
 
@@ -21,6 +22,78 @@ from app.services.restaurant_manager import (
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
+
+
+def is_restaurant_open(restaurant_config: Dict[str, Any]) -> Tuple[bool, str]:
+    """
+    Checks if the restaurant is currently open based on its operating hours and timezone.
+
+    Args:
+        restaurant_config: The configuration dictionary for the restaurant.
+
+    Returns:
+        A tuple containing:
+        - bool: True if the restaurant is open, False otherwise.
+        - str: A formatted string of the operating hours.
+    """
+    tz_str = restaurant_config.get("timezone")
+    if not tz_str:
+        return True, ""  # Assume open if no timezone is set
+
+    try:
+        tz = pytz.timezone(tz_str)
+    except pytz.UnknownTimeZoneError:
+        logger.error(f"Unknown timezone: {tz_str}")
+        return True, ""  # Assume open if timezone is invalid
+
+    now = datetime.now(tz)
+    current_day = now.strftime('%A').lower()
+    operating_hours = restaurant_config.get("operating_hours", {})
+    day_hours = operating_hours.get(current_day)
+
+    hours_str_parts = []
+    days_of_week = ['monday', 'tuesday', 'wednesday',
+                    'thursday', 'friday', 'saturday', 'sunday']
+    for day in days_of_week:
+        hours = operating_hours.get(day)
+        if hours:
+            try:
+                open_time_dt = datetime.strptime(hours['open'], '%H:%M').time()
+                close_time_dt = datetime.strptime(
+                    hours['close'], '%H:%M').time()
+                open_formatted = open_time_dt.strftime('%I:%M %p')
+                close_formatted = close_time_dt.strftime('%I:%M %p')
+                # Spanish day names
+                day_map = {
+                    'monday': 'Lunes', 'tuesday': 'Martes', 'wednesday': 'Miércoles',
+                    'thursday': 'Jueves', 'friday': 'Viernes', 'saturday': 'Sábado', 'sunday': 'Domingo'
+                }
+                hours_str_parts.append(
+                    f"{day_map[day]}: {open_formatted} - {close_formatted}")
+            except (ValueError, KeyError):
+                continue  # Skip malformed entries
+
+    full_hours_str = "\n".join(hours_str_parts)
+
+    if not day_hours:
+        return False, full_hours_str
+
+    try:
+        open_time = datetime.strptime(day_hours["open"], "%H:%M").time()
+        close_time = datetime.strptime(day_hours["close"], "%H:%M").time()
+    except (ValueError, KeyError):
+        return False, full_hours_str  # Closed if hours are malformed
+
+    current_time = now.time()
+
+    # Handle overnight hours (e.g., open 22:00, close 02:00)
+    if open_time > close_time:
+        is_open = current_time >= open_time or current_time < close_time
+    else:
+        is_open = open_time <= current_time < close_time
+
+    return is_open, full_hours_str
+
 
 @dataclass
 class ActionSummary:
@@ -641,8 +714,20 @@ FLUJO DE ACCIONES:
    - CON modificadores específicos → `add_item_to_order(item_id, modifier_ids=['mod1', 'mod2'])` 
      Ejemplo: "dame una pizza kriptonita con orilla de queso" → `add_item_to_order('kriptonita', modifier_ids=['orilla_mozarella'])`
 3. Cliente quiere cambiar → `remove_modifier_from_item(item_id, modifier_ids)` o `add_modifier_to_item(item_id, modifier_ids)`
-4. DIRECCIÓN SUGERIDA: Si hay DIRECCIÓN SUGERIDA PENDIENTE y usuario confirma → `confirm_suggested_address()`
-5. Todo completo → `confirm_order()` para enviar a cocina
+4. UBICACIONES COMPARTIDAS: Si mensaje comienza con "[UBICACIÓN]" → `process_location_coordinates(latitude, longitude, name, address)`
+   - Extrae las coordenadas del formato: "[UBICACIÓN] 📍 Nombre | 🏠 Dirección | 📐 lat, lng"
+   - Parse los números de latitud y longitud desde "📐 lat, lng"
+5. DIRECCIÓN SUGERIDA: Si hay DIRECCIÓN SUGERIDA PENDIENTE y usuario confirma → `confirm_suggested_address()`
+
+IMPORTANTE - TIPO DE PEDIDO:
+• SIEMPRE pregunta el tipo de pedido (delivery o pickup) antes de confirmar la orden
+• Si el usuario no ha especificado tipo de pedido, usa: update_customer_info(order_type="delivery") o update_customer_info(order_type="pickup")
+• Para PICKUP: La dirección se asigna automáticamente (dirección del restaurante)
+• Para DELIVERY: Necesitas solicitar la dirección de entrega del cliente
+• INTERPRETACIÓN DE RESPUESTAS DEL USUARIO:
+  - "recoger", "pasar por él", "en tienda", "pickup" → update_customer_info(order_type="pickup")
+  - "a domicilio", "entrega", "delivery", "que me lo traigan" → update_customer_info(order_type="delivery")
+6. Todo completo → `confirm_order()` para enviar a cocina
 
 INSTRUCCIONES DE ESTADO OBLIGATORIAS:
 Cuando el usuario pregunte sobre el pedido ("está confirmado?", "qué falta?", "cuánto es?"), usa instrucciones simplificadas como:
@@ -733,27 +818,21 @@ UBICACIONES:
         return summary
     
     def _fix_unicode_emojis(self, text: str) -> str:
-        """Safely convert Unicode escape sequences to proper emojis"""
+        """Safely convert Unicode escape sequences to proper emojis and filter allowed ones"""
         try:
-            # Common Unicode escape patterns for emojis (single backslash format)
+            from app.utils.emoji_filter import create_emoji_filter
+            
+            # Create emoji filter for this restaurant
+            emoji_filter = create_emoji_filter(self.restaurant_config or {})
+            
+            # First, normalize any Unicode escapes to actual emojis
+            normalized_text = emoji_filter.normalize_unicode_escapes(text)
+            
+            # Then filter to only allow approved emojis
+            filtered_text = emoji_filter.filter_emojis(normalized_text)
+            
+            # Also handle Spanish accent characters that might be escaped
             unicode_replacements = {
-                r'\\ud83d\\ude80': '🚀',  # rocket
-                r'\ud83d\ude80': '🚀',  # rocket
-                r'\\ud83d\\ude0a': '😊',  # smiling face
-                r'\ud83d\ude0a': '😊',  # smiling face
-                r'\\ud83d\\ude00': '😀',  # grinning face
-                r'\ud83d\ude00': '😀',  # grinning face
-                r'\\ud83c\\udf55': '🍕',  # pizza
-                r'\ud83c\udf55': '🍕',  # pizza
-                r'\\ud83d\\udc4b': '👋',  # waving hand
-                r'\ud83d\udc4b': '👋',  # waving hand
-                r'\\ud83d\\udc4d': '👍',  # thumbs up
-                r'\ud83d\udc4d': '👍',  # thumbs up
-                r'\\ud83d\\udccd': '📍',  # round pushpin
-                r'\ud83d\udccd': '📍',  # round pushpin
-                r'\\ud83d\\udcb0': '💰',  # money bag
-                r'\ud83d\udcb0': '💰',  # money bag
-                # Spanish accent characters
                 r'\\u00e1': 'á',          # a with accent
                 r'\\u00e9': 'é',          # e with accent  
                 r'\\u00ed': 'í',          # i with accent
@@ -763,13 +842,17 @@ UBICACIONES:
                 r'\\u00bf': '¿',          # inverted question mark
                 r'\\u00a1': '¡',          # inverted exclamation mark
             }
-            
-            # Apply replacements
+
+            # Apply Spanish character replacements
             for pattern, replacement in unicode_replacements.items():
-                text = re.sub(pattern, replacement, text)
-            
-            return text
-            
+                filtered_text = re.sub(pattern, replacement, filtered_text)
+
+            # Log if any Unicode sequences were cleaned up
+            if text != filtered_text:
+                print(f"🔧 Cleaned up unparseable Unicode sequences")
+
+            return filtered_text
+
         except Exception as e:
             print(f"⚠️ Error fixing Unicode emojis: {e}")
             return text  # Return original text if conversion fails
@@ -780,7 +863,13 @@ UBICACIONES:
             return "Error: Restaurante no configurado."
 
         restaurant_name = self.restaurant_config["name"]
-        brand_voice = self.restaurant_config.get("brand_voice", "Profesional y amigable")
+        brand_voice = self.restaurant_config.get(
+            "brand_voice", "Profesional y amigable")
+        
+        # Get promoted emojis for this restaurant
+        promoted_emojis = self.restaurant_config.get("promoted_emojis", 
+                                                    self.restaurant_config.get("allowed_emojis", ["👋", "😊", "👍", "📍", "💰"]))
+        promoted_emojis_str = " ".join(promoted_emojis)
 
         instructions = f"""Eres el asistente de conversación de WhatsApp para "{restaurant_name}".
 Tu función es interpretar las instrucciones técnicas del sistema lógico y convertirlas en respuestas naturales y amigables para el cliente.
@@ -795,7 +884,18 @@ IMPORTANTE: NO tienes acceso directo al menú. Si necesitas mostrar información
 [PERSONALIDAD Y ESTILO]
 - Tono: {brand_voice}
 - Idioma: Español mexicano casual pero profesional
-- Emojis: Usa solo estos emojis seguros: 👋 😊 🚀 💰 👍 📍
+- Emojis: Usa emojis de forma natural y variada para crear conversaciones más expresivas y humanas. 
+  * EMOJIS PROMOCIONADOS del restaurante: {promoted_emojis_str}
+  * Ejemplos de uso natural:
+    - Saludo: 👋 😊 ¡Hola! ¿Cómo estás?
+    - Comida: 🍕 🥟 😋 ¡Se ve delicioso! / ¡Qué rico!
+    - Ubicación: 📍 🚚 Para la entrega / ¿A dónde te llevamos esto?
+    - Confirmación: ✅ 👍 ¡Perfecto! / ¡Listo!
+    - Celebración: 🎉 ✨ ¡Genial! / ¡Qué bueno!
+    - Advertencia: ⚠️ 🔔 Importante / Ten en cuenta
+    - Tiempo: ⏰ 🕐 En X minutos / Ya casi
+    - Emoción: 🔥 ¡Está buenísimo! / ✨ ¡Increíble!
+  * NO abuses, pero sí sé expresivo y natural
 - Brevedad: Respuestas concisas pero completas
 
 [REGLAS CRÍTICAS DE COMUNICACIÓN]
@@ -830,11 +930,31 @@ Si el resultado de update_customer_info contiene:
 
 NUNCA digas "Confirmé tu dirección" si el resultado indica un error o problema.
 
-[ESCENARIOS COMUNES CON PRÓXIMO PASO]
+[FORMATO PARA CONFIRMACIÓN DE DIRECCIONES]
+Cuando el resultado de update_customer_info o process_location_coordinates contenga información de dirección confirmada, SIEMPRE muestra los detalles en este formato exacto:
+
+📍 [Dirección completa]
+📏 Distancia: [X.X] km
+🚚 Costo de envío: $[XX.XX]
+
+Ejemplo correcto:
+"¡Perfecto! Ya tengo tu dirección confirmada:
+📍 6a. Zona 308, Caracol, 64810 Monterrey, Nuevo León, México
+📏 Distancia: 7.1 km
+🚚 Costo de envío: $88.00
+
+Tu pedido está así: [items]..."
+
+NO uses frases como "He confirmado tu dirección" sin mostrar los detalles completos.
+
+[ESCENARIOS COMUNES CON PRÓXIMO PASO - PRIORIDAD DE INFORMACIÓN]
 - **Agregar items**: "Agregué [producto] a tu carrito. ¿Qué más te gustaría pedir?"
 - **Configurar items**: "Configuré tu [pizza] con [ingredientes]. Ahora necesitas elegir [próximo modifier]."
-- **Items completos**: "Tu [pizza] está configurada en el carrito. ¿Te gustaría agregar algo más?"
-- **Pendiente info personal**: "Tu carrito está completo. Para confirmar necesito tu nombre y dirección."
+- **Items completos pero sin tipo de pedido**: "Tu carrito está listo. ¿Tu pedido es para recoger en tienda o a domicilio? 🏪🚚"
+- **Falta SOLO nombre**: "Tu carrito está completo. Para confirmar solo necesito tu nombre."
+- **Falta nombre Y dirección**: "Para confirmar tu pedido a domicilio necesito tu nombre y dirección de entrega."
+- **Falta SOLO dirección**: "Solo necesito tu dirección de entrega para confirmar el pedido."
+- **Pickup confirmado**: "¡Perfecto! Tu pedido será para recoger en nuestra sucursal: [dirección]"
 - **Errores**: "No pude hacer [X] porque [razón]. Puedes intentar [alternativa]."
 - **SOLO después de confirmar**: "¡Perfecto! Tu pedido fue confirmado y enviado a cocina."
 
@@ -853,11 +973,6 @@ INSTRUCCIONES SIMPLIFICADAS QUE PUEDES RECIBIR:
 - "Display current cart with total" → Lista items y total + cómo proceder
 - "Tell user what's missing" → Enfócate en información faltante + cómo completarla
 - "Show menu: [categorías/items específicos]" → La instrucción incluirá la info exacta del menú a mostrar
-
-**REGLA OBLIGATORIA**: TODA respuesta debe terminar con:
-- ¿Qué sigue? (si todo está bien)
-- ¿Qué falta? (si hay pendientes)
-- ¿Cómo proceder? (si hay errores)
 
 **EJEMPLOS DE FRASES CORRECTAS vs INCORRECTAS**:
 ❌ "Ahora solo necesito tu nombre para mandarlo a cocina"
@@ -1836,6 +1951,30 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             if order_type:
                 self.call_state.order_type = order_type
                 info_parts.append(f"tipo: {order_type}")
+                
+                # For pickup orders, automatically set the restaurant address
+                if order_type == "pickup" and self.restaurant_config:
+                    restaurant_id = self.restaurant_config.get("id")
+                    locations = self.restaurant_config.get("locations", [])
+                    
+                    if locations:
+                        location = locations[0]  # Get first location
+                        self.call_state.delivery_address = location.get("address", "")
+                        self.call_state.formatted_address = location.get("address", "")
+                        self.call_state.delivery_fee = 0  # No delivery fee for pickup
+                        
+                        # Set coordinates based on restaurant
+                        if restaurant_id == "rocket_pizza":
+                            self.call_state.delivery_lat = 25.6175112
+                            self.call_state.delivery_lng = -100.278095
+                        elif restaurant_id == "todo_empanadas":
+                            # Todo Empanadas coordinates (you may need to update these)
+                            self.call_state.delivery_lat = 25.6866
+                            self.call_state.delivery_lng = -100.3161
+                        
+                        result = f"✅ Pedido configurado para RECOGER en tienda:\n📍 {self.call_state.delivery_address}"
+                        self._record_tool_call("update_customer_info", f"Pickup configurado en: {self.call_state.delivery_address}")
+                        return result
 
             if delivery_address and self.call_state.order_type == "delivery":
                 from app.services.maps_service import get_maps_service
@@ -1964,6 +2103,86 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
         else:
             return validation_result.get("message", "Hubo un problema validando esa dirección. ¿Puedes proporcionar una dirección más específica?")
 
+    async def process_location_coordinates(self, latitude: float, longitude: float, name: str = "", address: str = "") -> str:
+        """Process location coordinates shared by the customer via WhatsApp location message."""
+        print(
+            f"[TOOL] process_location_coordinates: lat={latitude}, lng={longitude}, name='{name}', address='{address}'")
+
+        try:
+            # Use reverse geocoding to get a formatted address if none provided
+            if not address:
+                # Use Google Maps reverse geocoding
+                from app.services.maps_service import reverse_geocode_location
+                geocoding_result = await reverse_geocode_location(latitude, longitude)
+                if geocoding_result and geocoding_result.get("success"):
+                    address = geocoding_result.get(
+                        "formatted_address", f"{latitude}, {longitude}")
+                else:
+                    address = f"Ubicación: {latitude}, {longitude}"
+
+            # Store coordinates for delivery calculation
+            self.call_state.delivery_lat = latitude
+            self.call_state.delivery_lng = longitude
+
+            # Validate the address for delivery
+            from app.services.maps_service import get_maps_service
+            maps_service = get_maps_service()
+            validation_result = await maps_service.validate_address(address)
+
+            if validation_result and validation_result.get("success"):
+                # Address is valid - calculate delivery fee
+                delivery_calc = await maps_service.calculate_delivery(
+                    validation_result["lat"], validation_result["lng"]
+                )
+                
+                if delivery_calc and delivery_calc.is_within_zone:
+                    # Save delivery information
+                    self.call_state.delivery_address = validation_result["formatted_address"]
+                    self.call_state.formatted_address = validation_result["formatted_address"]
+                    self.call_state.delivery_distance_km = delivery_calc.distance_km
+                    self.call_state.delivery_fee = delivery_calc.delivery_fee
+
+                    # Format response with location details
+                    response_parts = [
+                        f"¡Perfecto! He recibido tu ubicación:",
+                    ]
+                    
+                    if name:
+                        response_parts.append(f"🏢 {name}")
+                        
+                    response_parts.extend([
+                        f"📍 {validation_result['formatted_address']}",
+                        f"📏 Distancia: {delivery_calc.distance_km} km",
+                        f"🚚 Costo de envío: ${delivery_calc.delivery_fee:.2f}"
+                    ])
+
+                    self._record_tool_call(
+                        "process_location_coordinates",
+                        f"Ubicación procesada: {validation_result['formatted_address']}"
+                    )
+                    
+                    return "\n".join(response_parts)
+                elif delivery_calc:
+                    return f"❌ Lo siento, esa ubicación está fuera de nuestra zona de entrega. La distancia es {delivery_calc.distance_km} km (máximo 12 km)."
+                else:
+                    return f"❌ No pude calcular la distancia de entrega para esa ubicación."
+            else:
+                # Store basic info even if validation fails
+                self.call_state.delivery_address = address
+                self.call_state.formatted_address = address
+
+                if validation_result and validation_result.get("suggested_address"):
+                    # Store suggestion for later confirmation
+                    self.call_state.suggested_address = validation_result.get(
+                        "suggested_address")
+                    return f"📍 Ubicación recibida, pero necesito confirmar la dirección exacta.\n\n¿Te refieres a: '{validation_result.get('suggested_address')}'?\n\nSi es correcta, responde 'sí' para confirmar."
+                else:
+                    return f"⚠️ Recibí tu ubicación ({address}), pero no pude verificar la dirección exacta. ¿Puedes confirmar que es correcta para la entrega?"
+
+        except Exception as e:
+            print(f"❌ Error processing location coordinates: {e}")
+            return f"Error procesando tu ubicación. ¿Podrías enviar tu dirección por texto?"
+
     async def confirm_order(self) -> str:
         """
         Confirms the final order. This tool is now simpler and just validates the state.
@@ -2090,6 +2309,11 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
         self.call_state.conversation_log.append({"timestamp": datetime.now().isoformat(), "speaker": "user", "message": message})
         print(f"💬 USER INPUT | {message}")
 
+        # Check if the restaurant is open
+        is_open, hours_str = is_restaurant_open(self.restaurant_config)
+        if not is_open:
+            return f"Hola 😊 Por ahora {self.restaurant_config['name']} está cerrado. Nuestro horario de atención es:\n\n{hours_str}"
+
         # =================================================================
         # STAGE 1: LOGIC & ACTION
         # =================================================================
@@ -2206,6 +2430,32 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 parameters={"type": "object", "properties": {}}
             ),
             types.FunctionDeclaration(
+                name="process_location_coordinates",
+                description="Procesa coordenadas de ubicación compartidas por el cliente a través de WhatsApp. USA ESTA HERRAMIENTA cuando el usuario envía su ubicación (mensaje tipo UBICACIÓN). Convierte las coordenadas en una dirección válida para entrega.",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "latitude": {
+                            "type": "number",
+                            "description": "Latitud de la ubicación compartida por WhatsApp"
+                        },
+                        "longitude": {
+                            "type": "number",
+                            "description": "Longitud de la ubicación compartida por WhatsApp"
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "Nombre del lugar (opcional, si fue proporcionado por WhatsApp)"
+                        },
+                        "address": {
+                            "type": "string",
+                            "description": "Dirección del lugar (opcional, si fue proporcionada por WhatsApp)"
+                        }
+                    },
+                    "required": ["latitude", "longitude"]
+                }
+            ),
+            types.FunctionDeclaration(
                 name="confirm_order",
                 description="Confirmar y validar el pedido final",
                 parameters={"type": "object", "properties": {}}
@@ -2291,6 +2541,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     "remove_item_from_order": self.remove_item_from_order,
                     "update_customer_info": self.update_customer_info,
                     "confirm_suggested_address": self.confirm_suggested_address,
+                    "process_location_coordinates": self.process_location_coordinates,
                     "confirm_order": self.confirm_order,
                     "reset_order": self.reset_order,
                 }
@@ -2487,8 +2738,6 @@ class MultiRestaurantConversationManager:
 
         # Create agent instance
         agent = WhatsAppAgent(phone_number_id, call_state, self.client, self.gemini_model)
-        if not call_state.order_type:
-            call_state.order_type = "delivery"
 
         # Store session reference
         self.sessions[session_key] = {
