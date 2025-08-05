@@ -184,7 +184,7 @@ async def send_order_to_pidedirecto(
 
     # 4. Build the final request payload.
     payload = {
-        "storeId": restaurant.get('pide_directo_store_id', "5f60c58c-12ca-4fc9-8184-f663fa9baf00"),
+        "storeId": "5f60c58c-12ca-4fc9-8184-f663fa9baf00",
         "customerName": call_state.user_name,
         "customerPhoneNumber": call_state.user_phone,
         "customerAddress": {

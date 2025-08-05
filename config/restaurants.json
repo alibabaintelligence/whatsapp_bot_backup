@@ -4,9 +4,8 @@
       "id": "rocket_pizza",
       "name": "Rocket Pizza Co",
       "phone_number_id": "635198926354583",
-      "pide_directo_store_id": "38981f83-853c-4193-a3c2-97f05582e0ad",
       "menu_file": "rocket_pizza_menu.json",
-      "supported_order_types": ["delivery"],
+      "supported_order_types": ["delivery", "pickup"],
       "delivery_zones": ["Monterrey", "San Pedro", "Guadalupe"],
       "locations": [
         {
@@ -18,13 +17,23 @@
       ],
       "brand_voice": "Energético y casual",
       "greeting_style": "¡Hola! 🚀 Bienvenido a Rocket Pizza Co. Estamos listos para llevar tu pizza favorita directo a tu puerta.",
-      "order_saving_method": "rocket_pizza_pos"
+      "order_saving_method": "rocket_pizza_pos",
+      "timezone": "America/Mexico_City",
+      "operating_hours": {
+        "monday": {"open": "12:00", "close": "22:00"},
+        "tuesday": {"open": "12:00", "close": "22:00"},
+        "wednesday": {"open": "12:00", "close": "22:00"},
+        "thursday": {"open": "12:00", "close": "22:00"},
+        "friday": {"open": "12:00", "close": "22:00"},
+        "saturday": {"open": "12:00", "close": "22:00"},
+        "sunday": {"open": "12:00", "close": "22:00"}
+      },
+      "promoted_emojis": ["🚀", "🍕", "👋", "😊", "📍", "💰", "👍", "🔥", "✨", "🎉"]
     },
     "569247016266969": {
       "id": "todo_empanadas",
       "name": "Todo Empanadas",
       "phone_number_id": "569247016266969",
-      "pide_directo_store_id": "todo-empanadas-store-id",
       "menu_file": "todo_empanadas_menu.json",
       "supported_order_types": ["delivery", "pickup"],
       "delivery_zones": ["Monterrey", "San Pedro", "Santa Catarina"],
@@ -38,7 +47,18 @@
       ],
       "brand_voice": "Cálido y tradicional",
       "greeting_style": "¡Hola! 🥟 Bienvenido a Todo Empanadas. ¿Antojo de nuestras deliciosas empanadas caseras? Estamos para servirte.",
-      "order_saving_method": "todo_empanadas_pos"
+      "order_saving_method": "todo_empanadas_pos",
+      "timezone": "America/Mexico_City",
+      "operating_hours": {
+        "monday": {"open": "11:00", "close": "21:00"},
+        "tuesday": {"open": "11:00", "close": "21:00"},
+        "wednesday": {"open": "11:00", "close": "21:00"},
+        "thursday": {"open": "11:00", "close": "21:00"},
+        "friday": {"open": "11:00", "close": "21:00"},
+        "saturday": {"open": "11:00", "close": "21:00"},
+        "sunday": {"open": "11:00", "close": "21:00"}
+      },
+      "promoted_emojis": ["🥟", "👋", "😊", "📍", "💰", "👍", "🔥", "✨", "🎉", "😋"]
     }
   }
 }
