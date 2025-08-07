@@ -1959,9 +1959,15 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     
                     if locations:
                         location = locations[0]  # Get first location
+                        
+                        # Clear any previous delivery-specific fields when switching to pickup
+                        print(f"🧹 [PICKUP] Cleaning up previous delivery state fields")
+                        self.call_state.delivery_distance_km = None
+                        self.call_state.suggested_address = None
+                        
+                        # Set pickup location (restaurant address)
                         self.call_state.delivery_address = location.get("address", "")
                         self.call_state.formatted_address = location.get("address", "")
-                        self.call_state.delivery_fee = 0  # No delivery fee for pickup
                         
                         # Set coordinates based on restaurant
                         if restaurant_id == "rocket_pizza":
@@ -1972,8 +1978,27 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                             self.call_state.delivery_lat = 25.6866
                             self.call_state.delivery_lng = -100.3161
                         
-                        result = f"✅ Pedido configurado para RECOGER en tienda:\n📍 {self.call_state.delivery_address}"
-                        self._record_tool_call("update_customer_info", f"Pickup configurado en: {self.call_state.delivery_address}")
+                        # Always get delivery fee from PideDirecto API, even for pickup
+                        from app.services.maps_service import get_delivery_estimate
+                        print(f"🔍 [PICKUP] Checking PideDirecto delivery fee for pickup order at restaurant location:")
+                        print(f"  - Restaurant: {restaurant_id}")
+                        print(f"  - Coordinates: {self.call_state.delivery_lat}, {self.call_state.delivery_lng}")
+                        
+                        pickup_delivery_info = await get_delivery_estimate(
+                            self.call_state.delivery_lat, 
+                            self.call_state.delivery_lng
+                        )
+                        
+                        if pickup_delivery_info is not None:
+                            self.call_state.delivery_fee = pickup_delivery_info["cost"]
+                            print(f"✅ [PICKUP] PideDirecto returned delivery fee: ${pickup_delivery_info['cost']}")
+                            print(f"✅ [PICKUP] PideDirecto delivery available: {pickup_delivery_info['available']}")
+                        else:
+                            self.call_state.delivery_fee = 0  # Fallback if API fails
+                            print(f"❌ [PICKUP] PideDirecto API failed, using fallback fee: $0")
+                        
+                        result = f"✅ Pedido configurado para RECOGER en tienda:\n📍 {self.call_state.delivery_address}\n💰 Costo de envío PideDirecto (pickup): ${self.call_state.delivery_fee}"
+                        self._record_tool_call("update_customer_info", f"Pickup configurado en: {self.call_state.delivery_address}, delivery_fee from PideDirecto: ${self.call_state.delivery_fee}")
                         return result
 
             if delivery_address and self.call_state.order_type == "delivery":
@@ -2014,7 +2039,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                         )
                         return result
                     elif delivery_calc:
-                        return f"Lo siento, tu dirección está fuera de nuestra zona de entrega. La distancia es {delivery_calc.distance_km} km."
+                        return f"Lo siento, tu dirección está fuera de nuestra zona de entrega (distancia: {delivery_calc.distance_km} km)."
                     else:
                         return "Address validated but delivery distance calculation failed. Retry needed."
                 else:
@@ -2163,7 +2188,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     
                     return "\n".join(response_parts)
                 elif delivery_calc:
-                    return f"❌ Lo siento, esa ubicación está fuera de nuestra zona de entrega. La distancia es {delivery_calc.distance_km} km (máximo 12 km)."
+                    return f"❌ Lo siento, esa ubicación está fuera de nuestra zona de entrega (distancia: {delivery_calc.distance_km} km)."
                 else:
                     return f"❌ No pude calcular la distancia de entrega para esa ubicación."
             else:

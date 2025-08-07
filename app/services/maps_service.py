@@ -24,7 +24,7 @@ class DeliveryCalculation:
     lng: float
     has_issues: bool
 
-async def get_delivery_estimate(lat: float, lng: float) -> Optional[float]:
+async def get_delivery_estimate(lat: float, lng: float) -> Optional[Dict[str, Any]]:
     """Get delivery estimate from PideDirecto API."""
     api_key = os.getenv("PIDEDIRECTO_API_KEY")
     if not api_key:
@@ -48,14 +48,45 @@ async def get_delivery_estimate(lat: float, lng: float) -> Optional[float]:
         async with aiohttp.ClientSession() as session:
             async with session.post(url, headers=headers, json=data) as response:
                 response_json = await response.json()
-                print(f"PideDirecto API response: {response_json}")
-                if response.status == 200 and "deliveryCost" in response_json:
-                    return float(response_json["deliveryCost"])
+                print(f"🚀 [PideDirecto API] Full response: {response_json}")
+                
+                if response.status == 200:
+                    # Enhanced logging for different scenarios
+                    delivery_cost = response_json.get("deliveryCost", "0")
+                    delivery_available = response_json.get("deliveryAvailable", False)
+                    within_radius = response_json.get("isWithinDeliveryRadius", False)
+                    not_available_reason = response_json.get("deliveryNotAvailableReason", "N/A")
+                    
+                    print(f"📊 [PideDirecto Analysis]:")
+                    print(f"  - Delivery Cost: ${delivery_cost}")
+                    print(f"  - Delivery Available: {delivery_available}")
+                    print(f"  - Within Radius: {within_radius}")
+                    print(f"  - Not Available Reason: {not_available_reason}")
+                    driving_distance = response_json.get('drivingDistance', 0)
+                    print(f"  - Driving Distance: {driving_distance} meters ({driving_distance / 1000:.1f} km)")
+                    print(f"  - Driving Duration: {response_json.get('drivingDuration', 'N/A')} seconds")
+                    
+                    if "deliveryCost" in response_json:
+                        cost = float(delivery_cost)
+                        if not delivery_available:
+                            print(f"⚠️ [PideDirecto] Delivery not available (reason: {not_available_reason}) but returning cost: ${cost}")
+                        else:
+                            print(f"✅ [PideDirecto] Delivery available, cost: ${cost}")
+                        
+                        return {
+                            "cost": cost,
+                            "available": delivery_available,
+                            "within_radius": within_radius,
+                            "reason": not_available_reason if not delivery_available else None
+                        }
+                    else:
+                        print(f"❌ [PideDirecto] No deliveryCost in response")
+                        return None
                 else:
-                    print(f"Error getting delivery estimate from PideDirecto: {response_json}")
+                    print(f"❌ [PideDirecto] HTTP Error {response.status}: {response_json}")
                     return None
     except Exception as e:
-        print(f"Exception calling PideDirecto API: {e}")
+        print(f"💥 [PideDirecto] Exception calling API: {e}")
         return None
 
 class MapsService:
@@ -201,20 +232,31 @@ class MapsService:
             return None
         distance_km, driving_duration = distance_result
 
-        # Step 2: Get the delivery fee.
-        delivery_fee = await get_delivery_estimate(lat, lng)
-        if delivery_fee is None:
-            print("Failed to get delivery fee, cannot complete calculation.")
+        # Step 2: Get the delivery info from PideDirecto.
+        delivery_info = await get_delivery_estimate(lat, lng)
+        if delivery_info is None:
+            print("Failed to get delivery info, cannot complete calculation.")
             return None
 
-        # Step 3: Check if the address is within the delivery zone.
-        is_within_zone = distance_km <= 12
+        delivery_fee = delivery_info["cost"]
+        pidedirecto_available = delivery_info["available"]
+        
+        # Step 3: For Rocket Pizza, use ONLY PideDirecto's verdict (no local 12km check)
+        # For other restaurants, we could use local checks, but for now use PideDirecto
+        
+        # Log comparison between distance and PideDirecto's verdict
+        print(f"🔍 [Zone Check - Rocket Pizza Uses PideDirecto Only]:")
+        print(f"  - Distance calculated: {distance_km} km")
+        print(f"  - PideDirecto delivery available: {pidedirecto_available}")
+        print(f"  - PideDirecto delivery fee: ${delivery_fee}")
+        if not pidedirecto_available:
+            print(f"  - PideDirecto reason: {delivery_info['reason']}")
 
         return DeliveryCalculation(
             distance_km=round(distance_km, 1),
             delivery_fee=delivery_fee,
             estimated_time=driving_duration,
-            is_within_zone=is_within_zone,
+            is_within_zone=pidedirecto_available,  # Use PideDirecto's verdict for Rocket Pizza
             # The formatted_address and lat/lng are now handled by the calling function.
             formatted_address="",
             lat=lat,
