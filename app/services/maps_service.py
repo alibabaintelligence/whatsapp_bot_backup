@@ -24,8 +24,8 @@ class DeliveryCalculation:
     lng: float
     has_issues: bool
 
-async def get_delivery_estimate(lat: float, lng: float) -> Optional[float]:
-    """Get delivery estimate from PideDirecto API."""
+async def get_delivery_estimate_and_distance(lat: float, lng: float) -> Optional[Dict[str, Any]]:
+    """Get delivery estimate and distance from PideDirecto API."""
     api_key = os.getenv("PIDEDIRECTO_API_KEY")
     if not api_key:
         print("PIDEDIRECTO_API_KEY not set - cannot get delivery estimate")
@@ -48,15 +48,50 @@ async def get_delivery_estimate(lat: float, lng: float) -> Optional[float]:
         async with aiohttp.ClientSession() as session:
             async with session.post(url, headers=headers, json=data) as response:
                 response_json = await response.json()
-                print(f"PideDirecto API response: {response_json}")
-                if response.status == 200 and "deliveryCost" in response_json:
-                    return float(response_json["deliveryCost"])
+                print(f"🚀 [PideDirecto API] Full response: {response_json}")
+                
+                if response.status == 200:
+                    delivery_cost = response_json.get("deliveryCost")
+                    driving_distance = response_json.get("drivingDistance", 0)  # in meters
+                    driving_duration = response_json.get("drivingDuration", 0)  # in seconds
+                    delivery_available = response_json.get("deliveryAvailable", False)
+                    is_within_radius = response_json.get("isWithinDeliveryRadius", False)
+                    not_available_reason = response_json.get("deliveryNotAvailableReason")
+                    
+                    # Convert meters to kilometers
+                    distance_km = driving_distance / 1000.0
+                    
+                    print(f"📊 [PideDirecto Analysis]:")
+                    print(f"  - Delivery Cost: ${delivery_cost}")
+                    print(f"  - Delivery Available: {delivery_available}")
+                    print(f"  - Within Radius: {is_within_radius}")
+                    print(f"  - Not Available Reason: {not_available_reason or 'N/A'}")
+                    print(f"  - Driving Distance: {driving_distance} meters ({distance_km:.1f} km)")
+                    print(f"  - Driving Duration: {driving_duration} seconds")
+                    
+                    return {
+                        "success": True,
+                        "delivery_cost": float(delivery_cost) if delivery_cost else 0.0,
+                        "distance_km": round(distance_km, 1),
+                        "duration_seconds": driving_duration,
+                        "delivery_available": delivery_available,
+                        "is_within_radius": is_within_radius,
+                        "not_available_reason": not_available_reason
+                    }
                 else:
                     print(f"Error getting delivery estimate from PideDirecto: {response_json}")
-                    return None
+                    return {"success": False, "error": response_json}
     except Exception as e:
         print(f"Exception calling PideDirecto API: {e}")
-        return None
+        return {"success": False, "error": str(e)}
+
+# Keep the old function for backward compatibility
+async def get_delivery_estimate(lat: float, lng: float) -> Optional[float]:
+    """Get delivery estimate from PideDirecto API - backward compatibility."""
+    result = await get_delivery_estimate_and_distance(lat, lng)
+    if result and result.get("success"):
+        return result.get("delivery_cost")
+    return None
 
 class MapsService:
     """Google Maps API integration for address validation and delivery calculations"""
@@ -193,28 +228,30 @@ class MapsService:
     async def calculate_delivery(self, lat: float, lng: float) -> Optional[DeliveryCalculation]:
         """
         Calculates distance, duration, and fee for a given, pre-validated lat/lng coordinate.
+        Uses PideDirecto API for all delivery calculations including distance.
         """
-        # Step 1: Calculate actual driving distance and duration.
-        distance_result = await self.calculate_distance_and_duration(lat, lng)
-        if not distance_result:
-            print("Failed to calculate distance, cannot calculate delivery.")
-            return None
-        distance_km, driving_duration = distance_result
-
-        # Step 2: Get the delivery fee.
-        delivery_fee = await get_delivery_estimate(lat, lng)
-        if delivery_fee is None:
-            print("Failed to get delivery fee, cannot complete calculation.")
+        # Use PideDirecto API for all delivery calculations
+        pidedirecto_result = await get_delivery_estimate_and_distance(lat, lng)
+        if not pidedirecto_result or not pidedirecto_result.get("success"):
+            print("Failed to get delivery calculation from PideDirecto, cannot calculate delivery.")
             return None
 
-        # Step 3: Check if the address is within the delivery zone.
-        is_within_zone = distance_km <= 12
-
+        distance_km = pidedirecto_result.get("distance_km", 0)
+        delivery_fee = pidedirecto_result.get("delivery_cost", 0)
+        duration_seconds = pidedirecto_result.get("duration_seconds", 0)
+        is_within_zone = pidedirecto_result.get("is_within_radius", False)
+        delivery_available = pidedirecto_result.get("delivery_available", False)
+        
+        # Convert duration from seconds to minutes
+        estimated_time_minutes = max(1, duration_seconds // 60)  # At least 1 minute
+        
+        print(f"✅ [PideDirecto] Delivery available, cost: ${delivery_fee}")
+        
         return DeliveryCalculation(
-            distance_km=round(distance_km, 1),
+            distance_km=distance_km,
             delivery_fee=delivery_fee,
-            estimated_time=driving_duration,
-            is_within_zone=is_within_zone,
+            estimated_time=estimated_time_minutes,
+            is_within_zone=delivery_available and is_within_zone,  # Must be both available and in radius
             # The formatted_address and lat/lng are now handled by the calling function.
             formatted_address="",
             lat=lat,

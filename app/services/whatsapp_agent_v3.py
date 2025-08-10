@@ -537,6 +537,7 @@ REGLAS FUNDAMENTALES:
 5.  **PRECISIÓN:** Usa los IDs exactos del menú y del estado del pedido.
 6.  **CONTEXTO DEL TALK LLM:** El agente de conversación YA TIENE el estado completo del pedido (items, precios, total, información faltante) pero NO TIENE EL MENÚ. Si necesitas que muestre información del menú, debes incluirla completa en tu instrucción.
 7.  **INCLUYE PRÓXIMO PASO:** En tus instrucciones al Talk LLM, SIEMPRE indica qué debe ser el próximo paso. Ejemplos: "and ask what size they want", "and request delivery address", "and ask what else they want to order".
+8.  **ESTADO DE CONFIRMACIÓN CRÍTICO:** Cuando el estado muestra "order_confirmed_in_pos: False", NUNCA instruyas al Talk LLM a decir que el pedido está listo o confirmado. SIEMPRE debe indicar que falta confirmar el pedido para enviarlo a cocina.
 
 EJEMPLOS DE INSTRUCCIONES CORRECTAS:
 ❌ INCORRECTO: "¿Qué tipo de refrescos te gustaría añadir? Tenemos Coca Cola..."
@@ -544,6 +545,9 @@ EJEMPLOS DE INSTRUCCIONES CORRECTAS:
 
 ❌ INCORRECTO: "Tu pedido está listo"
 ✅ CORRECTO: "Inform user their order is complete but NOT confirmed yet. Total: $845. Need delivery address to proceed with confirmation."
+
+❌ INCORRECTO PARA PICKUP: "User provided name. Order ready for pickup."
+✅ CORRECTO PARA PICKUP: "User provided name. Show order summary. Order is NOT confirmed yet. Ask if they want to confirm to send to kitchen."
 
 ✅ CORRECTO SIMPLIFICADO: "Show complete order summary with all items and total. Emphasize order is NOT confirmed yet and ask what's needed to proceed."
 ✅ CORRECTO SIMPLIFICADO: "User asking about order status. Show current cart summary, what's missing, and next step to confirm."
@@ -559,11 +563,17 @@ Ahora puedes agregar items CON modificadores en la misma llamada si el cliente l
 • Si quedan modificadores requeridos pendientes, el item quedará incompleto y deberás usar `add_modifier_to_item()` después
 
 IMPORTANTE - INGREDIENTES REGULARES VS EXTRAS:
-• Grupo "ingredientes": Hasta 3 ingredientes incluidos (gratis). IDs: 'pepperoni', 'jamon', 'salchicha_italiana', etc.
+• Grupo "ingredientes": Hasta 3 ingredientes incluidos (gratis). IDs: 'pepperoni', 'jamon', 'salchicha_italiana', 'champinones', etc.
 • Grupo "ingredientes_extra": Para porciones adicionales ($35 c/u). IDs terminan en '_extra': 'pepperoni_extra', 'jamon_extra', etc.
 • Si el cliente quiere "doble pepperoni", agrega 'pepperoni' en ingredientes Y 'pepperoni_extra' en extras
 • Si el pedido ya tiene los 3 ingredientes incluidos y el cliente quiere agregarle más, debe usar ingredientes_extra
 • NUNCA agregues el mismo ID dos veces. Usa la versión _extra para porciones adicionales
+
+AGREGAR INGREDIENTES A PIZZAS INCOMPLETAS:
+• Si el cliente menciona ingredientes para una pizza que ya tiene algunos ingredientes pero está incompleta (ej: solo le falta orilla), USA `add_modifier_to_item` con el ID del ingrediente
+• Ejemplo: Pizza Planetaria incompleta (solo falta orilla) + cliente dice "champiñones" → `add_modifier_to_item('pizza_planetaria', modifier_ids=['champinones'])`
+• El sistema tiene fuzzy matching para ingredientes. "champiñones" se corregirá automáticamente a "champinones"
+• NO recrees toda la pizza, solo agrega el ingrediente nuevo
 Y SIEMPRE SÉ BIEN EXPLÍCITO CON TU RESPUESTA Y LO QUE HICISTE, PARA QUE TALK LLM PUEDA EXPLICÁRSELO CORRECTAMENTE AL CLIENTE
 
 ✅ CORRECTO CON MENÚ: "Show pizza categories: ESTELARES (pizzas especiales) - Supernova $260, Venus $260, Rocket $260. ARMA TU PIZZA (personalizable) - desde $130. Ask what interests them."
@@ -820,6 +830,9 @@ UBICACIONES:
     def _fix_unicode_emojis(self, text: str) -> str:
         """Safely convert Unicode escape sequences to proper emojis and filter allowed ones"""
         try:
+            # First, handle any Unicode surrogate pairs or problematic sequences
+            text = self._clean_unicode_surrogates(text)
+            
             from app.utils.emoji_filter import create_emoji_filter
             
             # Create emoji filter for this restaurant
@@ -855,7 +868,22 @@ UBICACIONES:
 
         except Exception as e:
             print(f"⚠️ Error fixing Unicode emojis: {e}")
-            return text  # Return original text if conversion fails
+            return self._clean_unicode_surrogates(text)  # Fallback to basic cleaning
+    
+    def _clean_unicode_surrogates(self, text: str) -> str:
+        """Clean Unicode surrogate characters from text"""
+        try:
+            # Remove Unicode surrogate pairs and other problematic characters
+            cleaned = text.encode('utf-8', errors='replace').decode('utf-8')
+            
+            # Remove any remaining Unicode escape sequences that couldn't be processed
+            import re
+            cleaned = re.sub(r'\\u[0-9a-fA-F]{4}', '', cleaned)
+            
+            return cleaned
+        except Exception as e:
+            print(f"⚠️ Error cleaning Unicode surrogates: {e}")
+            return text
     
     def _build_talk_prompt(self) -> str:
         """Builds the system prompt for the 'Talk LLM', focused on persona and voice."""
@@ -951,12 +979,18 @@ NO uses frases como "He confirmado tu dirección" sin mostrar los detalles compl
 - **Agregar items**: "Agregué [producto] a tu carrito. ¿Qué más te gustaría pedir?"
 - **Configurar items**: "Configuré tu [pizza] con [ingredientes]. Ahora necesitas elegir [próximo modifier]."
 - **Items completos pero sin tipo de pedido**: "Tu carrito está listo. ¿Tu pedido es para recoger en tienda o a domicilio? 🏪🚚"
-- **Falta SOLO nombre**: "Tu carrito está completo. Para confirmar solo necesito tu nombre."
+- **Falta SOLO nombre (NO confirmado)**: "Tu carrito está completo. Para confirmar y enviar a cocina solo necesito tu nombre."
+- **Tengo nombre pero NO confirmado**: "Perfecto [nombre]. Tu carrito tiene [items]. ¿Deseas confirmar tu pedido para enviarlo a cocina?"
 - **Falta nombre Y dirección**: "Para confirmar tu pedido a domicilio necesito tu nombre y dirección de entrega."
 - **Falta SOLO dirección**: "Solo necesito tu dirección de entrega para confirmar el pedido."
-- **Pickup confirmado**: "¡Perfecto! Tu pedido será para recoger en nuestra sucursal: [dirección]"
+- **Pickup tipo seleccionado (NO confirmado)**: "Tu pedido será para recoger en: [dirección]. ¿Qué deseas ordenar?"
+- **Pickup con items completos (NO confirmado)**: "Tu carrito para recoger está completo. ¿Deseas confirmar para enviarlo a cocina?"
 - **Errores**: "No pude hacer [X] porque [razón]. Puedes intentar [alternativa]."
 - **SOLO después de confirmar**: "¡Perfecto! Tu pedido fue confirmado y enviado a cocina."
+
+REGLA CRÍTICA PARA PICKUP:
+- NUNCA digas "ya está listo para que pases por él" si order_confirmed_in_pos es False
+- USA: "¿Deseas confirmar tu pedido?" o "¿Procedemos a confirmar?"
 
 [CUANDO INTERPRETAS INSTRUCCIONES DE ESTADO]
 Si recibes instrucciones como "Show order summary" o "Display cart status":
@@ -1496,10 +1530,10 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             for modifier_id in modifier_ids:
                 modifier_data = all_modifiers_map.get(modifier_id)
                 if not modifier_data:
-                    # Try context-aware fuzzy matching within current pending modifier groups
+                    # Try context-aware fuzzy matching - first pending groups, then all groups
                     from rapidfuzz import process
                     
-                    # Get modifiers only from current pending groups
+                    # Get modifiers from current pending groups (high priority)
                     pending_group_modifiers = {}
                     for pending_group in target_item.missing_modifiers:
                         group_id = pending_group["id"]
@@ -1508,36 +1542,62 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                                 for mod_item in group.get("items", []):
                                     pending_group_modifiers[mod_item["id"]] = {
                                         "name": mod_item["name"],
-                                        "group": group["name"]
+                                        "group": group["name"],
+                                        "priority": "pending"
                                     }
                                 break
                     
-                    if pending_group_modifiers:
-                        # Try fuzzy matching against both IDs and display names
-                        # Create a map for both ID and name matching
-                        search_options = {}
-                        for mod_id, mod_info in pending_group_modifiers.items():
-                            search_options[mod_id] = mod_id  # ID -> ID
-                            search_options[mod_info['name'].lower()] = mod_id  # Name -> ID
-                        
+                    # Also get all available modifiers (lower priority) 
+                    all_group_modifiers = {}
+                    for group in self.menu_data.get("modifier_groups", []):
+                        for mod_item in group.get("items", []):
+                            if mod_item["id"] not in pending_group_modifiers:  # Don't duplicate
+                                all_group_modifiers[mod_item["id"]] = {
+                                    "name": mod_item["name"],
+                                    "group": group["name"],
+                                    "priority": "available"
+                                }
+                    
+                    # Try fuzzy matching - prioritize pending groups, fallback to all groups
+                    search_candidates = {}
+                    
+                    # First add pending group modifiers (higher priority)
+                    for mod_id, mod_info in pending_group_modifiers.items():
+                        search_candidates[mod_id] = mod_id  # ID -> ID
+                        search_candidates[mod_info['name'].lower()] = mod_id  # Name -> ID
+                    
+                    # Then add all other modifiers (lower priority)
+                    for mod_id, mod_info in all_group_modifiers.items():
+                        search_candidates[mod_id] = mod_id  # ID -> ID
+                        search_candidates[mod_info['name'].lower()] = mod_id  # Name -> ID
+                    
+                    if search_candidates:
                         # Try matching with lower threshold for accents/tildes
-                        search_keys = list(search_options.keys())
+                        search_keys = list(search_candidates.keys())
                         result = process.extractOne(modifier_id.lower(), search_keys, score_cutoff=70)
                         
                         if result:
                             matched_key, score, _ = result
-                            suggested_id = search_options[matched_key]
+                            suggested_id = search_candidates[matched_key]
+                            
+                            # Determine which group the suggestion came from
+                            suggested_info = None
+                            if suggested_id in pending_group_modifiers:
+                                suggested_info = pending_group_modifiers[suggested_id]
+                            elif suggested_id in all_group_modifiers:
+                                suggested_info = all_group_modifiers[suggested_id]
                             
                             # If we have a good match (score >= 85), auto-correct and continue
                             if score >= 85:
                                 original_modifier_id = modifier_id
                                 modifier_id = suggested_id  # Use the corrected ID
                                 modifier_data = all_modifiers_map.get(modifier_id)
-                                print(f"🔧 AUTO-CORRECTED: '{original_modifier_id}' → '{modifier_id}' (score: {score})")
+                                priority_info = suggested_info['priority'] if suggested_info else "unknown"
+                                print(f"🔧 AUTO-CORRECTED: '{original_modifier_id}' → '{modifier_id}' (score: {score}, {priority_info})")
                             else:
                                 # Lower score, ask for confirmation
-                                suggested_info = pending_group_modifiers[suggested_id]
-                                return f"Error: El modificador '{modifier_id}' no existe. ¿Quisiste decir '{suggested_id}' ({suggested_info['name']}) de {suggested_info['group']}?"
+                                if suggested_info:
+                                    return f"Error: El modificador '{modifier_id}' no existe. ¿Quisiste decir '{suggested_id}' ({suggested_info['name']}) de {suggested_info['group']}?"
                     
                     if not modifier_data:
                         return f"Error: El modificador '{modifier_id}' no existe en las opciones pendientes."
@@ -1552,11 +1612,27 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     if modifier_group_id:
                         break
                 
+                # Special handling for ingredient additions to pizzas
+                if modifier_group_id == "ingredientes":
+                    # Check if pizza is missing only non-ingredient modifiers (like orilla)
+                    # This allows adding ingredients even when ingredientes isn't in missing_modifiers
+                    missing_non_ingredient_groups = [
+                        group for group in target_item.missing_modifiers 
+                        if group["id"] != "ingredientes"
+                    ]
+                    
+                    if missing_non_ingredient_groups:
+                        print(f"🍕 Adding ingredient '{modifier_id}' to incomplete pizza (missing: {[g['id'] for g in missing_non_ingredient_groups]})")
+                
                 if modifier_group_id:
                     group_data = modifier_groups_map.get(modifier_group_id)
                     if group_data:
                         current_count = group_selections.get(modifier_group_id, 0)
                         max_allowed = group_data.get("max_select", 1)
+                        
+                        # For ingredients group, allow up to 3 total
+                        if modifier_group_id == "ingredientes":
+                            max_allowed = 3  # Override for ingredients
                         
                         if current_count >= max_allowed:
                             group_name = group_data.get("name", modifier_group_id)
@@ -1961,18 +2037,49 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                         location = locations[0]  # Get first location
                         self.call_state.delivery_address = location.get("address", "")
                         self.call_state.formatted_address = location.get("address", "")
-                        self.call_state.delivery_fee = 0  # No delivery fee for pickup
+                        
+                        print("🧹 [PICKUP] Cleaning up previous delivery state fields")
+                        # Clean up previous delivery state
+                        self.call_state.delivery_distance_km = None
+                        self.call_state.delivery_fee = None
                         
                         # Set coordinates based on restaurant
                         if restaurant_id == "rocket_pizza":
                             self.call_state.delivery_lat = 25.6175112
                             self.call_state.delivery_lng = -100.278095
                         elif restaurant_id == "todo_empanadas":
-                            # Todo Empanadas coordinates (you may need to update these)
                             self.call_state.delivery_lat = 25.6866
                             self.call_state.delivery_lng = -100.3161
                         
-                        result = f"✅ Pedido configurado para RECOGER en tienda:\n📍 {self.call_state.delivery_address}"
+                        # Check PideDirecto delivery fee for pickup order at restaurant location
+                        print(f"🔍 [PICKUP] Checking PideDirecto delivery fee for pickup order at restaurant location:")
+                        print(f"  - Restaurant: {restaurant_id}")
+                        print(f"  - Coordinates: {self.call_state.delivery_lat}, {self.call_state.delivery_lng}")
+                        
+                        from app.services.maps_service import get_delivery_estimate_and_distance
+                        
+                        pidedirecto_result = await get_delivery_estimate_and_distance(
+                            self.call_state.delivery_lat, self.call_state.delivery_lng
+                        )
+                        
+                        if pidedirecto_result and pidedirecto_result.get("success"):
+                            delivery_fee = pidedirecto_result.get("delivery_cost", 0.0)
+                            delivery_available = pidedirecto_result.get("delivery_available", False)
+                            
+                            print(f"✅ [PICKUP] PideDirecto returned delivery fee: ${delivery_fee}")
+                            print(f"✅ [PICKUP] PideDirecto delivery available: {delivery_available}")
+                            
+                            # For pickup, we use PideDirecto's cost calculation but may not charge delivery
+                            self.call_state.delivery_fee = delivery_fee
+                            
+                            result = (f"✅ Pedido configurado para RECOGER en tienda:\n"
+                                    f"📍 {self.call_state.delivery_address}\n"
+                                    f"💰 Costo de envío PideDirecto (pickup): ${delivery_fee}")
+                        else:
+                            print("⚠️ [PICKUP] PideDirecto call failed, using default values")
+                            self.call_state.delivery_fee = 0.0
+                            result = f"✅ Pedido configurado para RECOGER en tienda:\n📍 {self.call_state.delivery_address}"
+                        
                         self._record_tool_call("update_customer_info", f"Pickup configurado en: {self.call_state.delivery_address}")
                         return result
 
@@ -2615,23 +2722,105 @@ class MultiRestaurantConversationManager:
         self.restaurant_manager = get_restaurant_manager()
 
     def _load_sessions(self) -> Dict[str, Dict[str, Any]]:
-        """Load persisted sessions from file."""
+        """Load persisted sessions from file with error recovery."""
         try:
             if os.path.exists(self.persistence_path):
-                with open(self.persistence_path, "r", encoding="utf-8") as f:
-                    return json.load(f)
+                with open(self.persistence_path, "r", encoding="utf-8", errors="replace") as f:
+                    content = f.read()
+                    
+                # Try to clean up any problematic Unicode before parsing
+                cleaned_content = self._clean_unicode_surrogates_from_text(content)
+                
+                try:
+                    return json.loads(cleaned_content)
+                except json.JSONDecodeError as json_err:
+                    print(f"JSON decode error loading sessions: {json_err}")
+                    # Try to create a backup of the corrupted file
+                    backup_path = f"{self.persistence_path}.corrupted.{int(datetime.now().timestamp())}"
+                    try:
+                        import shutil
+                        shutil.copy2(self.persistence_path, backup_path)
+                        print(f"Backed up corrupted session file to: {backup_path}")
+                    except Exception:
+                        pass
+                    
+                    # Return empty sessions to start fresh
+                    return {}
+                    
         except Exception as e:
             print(f"Error loading sessions: {e}")
         return {}
+    
+    def _clean_unicode_surrogates_from_text(self, text: str) -> str:
+        """Clean Unicode surrogates from raw text."""
+        try:
+            # Remove or replace problematic Unicode characters
+            cleaned = text.encode('utf-8', errors='replace').decode('utf-8')
+            
+            # Remove any remaining Unicode escape sequences that couldn't be processed
+            import re
+            cleaned = re.sub(r'\\u[dD][89aAbBcCdDeEfF][0-9a-fA-F]{2}', '', cleaned)  # Remove surrogates
+            
+            return cleaned
+        except Exception as e:
+            print(f"Error cleaning Unicode from text: {e}")
+            return text
 
     def _save_sessions(self):
-        """Save sessions to file."""
+        """Save sessions to file with atomic write."""
         try:
             os.makedirs(os.path.dirname(self.persistence_path), exist_ok=True)
-            with open(self.persistence_path, "w", encoding="utf-8") as f:
-                json.dump(self.sessions, f, ensure_ascii=False, indent=2)
+            
+            # Clean up any problematic Unicode characters before saving
+            cleaned_sessions = self._clean_unicode_data(self.sessions)
+            
+            # Write to temporary file first, then rename (atomic operation)
+            temp_path = f"{self.persistence_path}.tmp"
+            with open(temp_path, "w", encoding="utf-8", errors="replace") as f:
+                json.dump(cleaned_sessions, f, ensure_ascii=True, indent=2)
+            
+            # Atomic rename (on most filesystems)
+            if os.path.exists(temp_path):
+                if os.path.exists(self.persistence_path):
+                    # Create backup of current file
+                    backup_path = f"{self.persistence_path}.backup"
+                    try:
+                        import shutil
+                        shutil.copy2(self.persistence_path, backup_path)
+                    except Exception:
+                        pass
+                
+                # Atomic rename
+                import shutil
+                shutil.move(temp_path, self.persistence_path)
+                
         except Exception as e:
             print(f"Error saving sessions: {e}")
+            # Clean up temp file if it exists
+            temp_path = f"{self.persistence_path}.tmp"
+            if os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except Exception:
+                    pass
+    
+    def _clean_unicode_data(self, data):
+        """Recursively clean Unicode surrogate characters from data."""
+        if isinstance(data, str):
+            # Remove or replace problematic Unicode characters
+            try:
+                # Try to encode/decode to catch surrogates
+                data.encode('utf-8', errors='strict')
+                return data
+            except UnicodeEncodeError:
+                # Replace problematic characters
+                return data.encode('utf-8', errors='replace').decode('utf-8')
+        elif isinstance(data, dict):
+            return {key: self._clean_unicode_data(value) for key, value in data.items()}
+        elif isinstance(data, list):
+            return [self._clean_unicode_data(item) for item in data]
+        else:
+            return data
 
     def _serialize_call_state(self, call_state: CallState) -> Dict[str, Any]:
         """Convert CallState to serializable dict."""
@@ -2655,6 +2844,7 @@ class MultiRestaurantConversationManager:
             "delivery_distance_km": call_state.delivery_distance_km,
             "delivery_fee": call_state.delivery_fee,
             "formatted_address": call_state.formatted_address,
+            "suggested_address": call_state.suggested_address,
             "payment_link": call_state.payment_link,
             "payment_id": call_state.payment_id,
             # "payment_status": call_state.payment_status,
@@ -2679,6 +2869,7 @@ class MultiRestaurantConversationManager:
         call_state.delivery_distance_km = data.get("delivery_distance_km")
         call_state.delivery_fee = data.get("delivery_fee")
         call_state.formatted_address = data.get("formatted_address")
+        call_state.suggested_address = data.get("suggested_address")
         call_state.payment_link = data.get("payment_link")
         call_state.payment_id = data.get("payment_id")
         # call_state.payment_status = data.get("payment_status")
