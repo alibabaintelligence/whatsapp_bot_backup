@@ -92,3 +92,4 @@ dmypy.json
 /node_modules
 **/*.db
 serviceAccountKey.json
+.DS_Store
