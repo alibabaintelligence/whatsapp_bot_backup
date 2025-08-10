@@ -176,7 +176,7 @@ async def handle_webhook(request: Request):
         return JSONResponse({"status": "error", "message": str(e)})
 
 
-async def process_incoming_message(message: dict, phone_number_id: str):
+async def process_incoming_message(message: dict, phone_number_id: str, just_return: bool = False):
     """Process individual incoming message for specific restaurant"""
     try:
         message_type = message.get("type")
@@ -209,11 +209,12 @@ async def process_incoming_message(message: dict, phone_number_id: str):
         restaurant_name = restaurant['name'] if restaurant else 'Unknown'
         
         # Send read receipt and typing indicator
-        try:
-            from app.services.whatsapp import mark_read_and_typing
-            mark_read_and_typing(phone_number_id, message_id or "")
-        except Exception as e:
-            print(f"⚠️ Could not mark as read/typing: {e}")
+        if not just_return:
+            try:
+                from app.services.whatsapp import mark_read_and_typing
+                mark_read_and_typing(phone_number_id, message_id or "")
+            except Exception as e:
+                print(f"⚠️ Could not mark as read/typing: {e}")
 
         # Process text and location messages
         if message_type == "text":
@@ -236,8 +237,11 @@ async def process_incoming_message(message: dict, phone_number_id: str):
             if not latitude or not longitude:
                 print(f"⚠️ {customer_phone} → {restaurant_name}: location missing coordinates")
                 error_response = "No pude obtener las coordenadas de tu ubicación. ¿Podrías enviarla de nuevo? 📍"
-                await send_whatsapp_message(phone_number_id, customer_phone, error_response)
-                return
+                if not just_return:
+                    await send_whatsapp_message(phone_number_id, customer_phone, error_response)
+                    return
+                else:
+                    return error_response
             
             # Format location as text for processing
             location_parts = []
@@ -254,8 +258,11 @@ async def process_incoming_message(message: dict, phone_number_id: str):
             print(f"⚠️ {customer_phone} → {restaurant_name}: unsupported type '{message_type}'")
             
             unsupported_response = f"Hola! 😊 Solo puedo procesar mensajes de texto y ubicaciones. ¿Podrías escribir tu pedido o enviar tu ubicación? 📍"
-            await send_whatsapp_message(phone_number_id, customer_phone, unsupported_response)
-            return
+            if not just_return:
+                await send_whatsapp_message(phone_number_id, customer_phone, unsupported_response)
+                return
+            else:
+                return unsupported_response
         
         # print(f"💬 {customer_phone} → {restaurant_name}: '{message_body}'")
         
@@ -272,13 +279,18 @@ async def process_incoming_message(message: dict, phone_number_id: str):
         
         # Send response
         if bot_response:
-            await send_whatsapp_message(phone_number_id, customer_phone, bot_response)
-            # print(f"🤖 {restaurant_name} → {customer_phone}: '{bot_response[:50]}...'")
+            if not just_return:
+                await send_whatsapp_message(phone_number_id, customer_phone, bot_response)
+            else:
+                return bot_response
         else:
             # Fallback if processor fails
             fallback_response = f"Disculpa, tengo problemas técnicos en {restaurant_name}. ¿Podrías intentar de nuevo? 🤖"
-            await send_whatsapp_message(phone_number_id, customer_phone, fallback_response)
-            print(f"⚠️ {restaurant_name} → {customer_phone}: [FALLBACK]")
+            if not just_return:
+                await send_whatsapp_message(phone_number_id, customer_phone, fallback_response)
+                print(f"⚠️ {restaurant_name} → {customer_phone}: [FALLBACK]")
+            else:
+                return fallback_response
         
     except Exception as e:
         print(f"❌ Error processing message: {e}")
@@ -287,7 +299,10 @@ async def process_incoming_message(message: dict, phone_number_id: str):
         error_response = "Disculpa, ocurrió un error procesando tu mensaje. Se reportó el error al equipo de soporte. 😅"
         try:
             if customer_phone and phone_number_id:
-                await send_whatsapp_message(phone_number_id, customer_phone, error_response)
+                if not just_return:
+                    await send_whatsapp_message(phone_number_id, customer_phone, error_response)
+                else:
+                    return error_response
         except:
             pass
 

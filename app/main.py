@@ -1,9 +1,8 @@
 from app.routes import webhook_v3
-# from app.routes import orders  # Commented out - orders endpoint not needed for webhook functionality
-from fastapi import FastAPI, Depends, Request
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 import os
-import json
 from datetime import datetime
 from dotenv import load_dotenv
 
@@ -14,7 +13,8 @@ load_dotenv()
 required_vars = [
     "WHATSAPP_ACCESS_TOKEN",
     "WHATSAPP_VERIFY_TOKEN",
-    "GROQ_API_KEY"
+    "GROQ_API_KEY",
+    "ENVIRONMENT"
 ]
 
 missing_vars = [var for var in required_vars if not os.getenv(var)]
@@ -74,6 +74,28 @@ async def handle_webhook_root(request: Request):
     """Root level webhook handler"""
     from app.routes.webhook_v3 import handle_webhook
     return await handle_webhook(request)
+
+
+@app.post("/new-msg")
+async def handle_new_msg_from_frame_tool(request: Request):
+    """Handle new message from Frame Debug Tool"""
+    ENVIRONMENT = os.getenv("ENVIRONMENT")
+    if ENVIRONMENT != "dev": return JSONResponse(content={"msg": "No cuentas con los permisos necesarios para realizar la operación.", "data": None}, status_code=401)
+
+    from app.routes.webhook_v3 import process_incoming_message
+    body = await request.json()
+
+    text_msg = await process_incoming_message(body, body.get("to", ""), True)
+    return {
+        "data": {
+            "msg": {
+                "text": text_msg,
+                "inception": "ai"
+            },
+        },
+        "msg": "",
+        "logs": []
+    }
 
 
 @app.get("/")
