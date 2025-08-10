@@ -15,6 +15,7 @@ from rapidfuzz import process
 from google import genai
 from google.genai import types
 from google.genai.types import FunctionCallingConfigMode
+from .admin_portal import Log
 
 from app.services.restaurant_manager import (
     get_restaurant_manager,
@@ -2414,11 +2415,12 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             print(f"[ORDER FINALIZATION ERROR] {e}")
             return "Failure: An unexpected technical problem occurred while finalizing your order."
 
-    async def process_message(self, message: str) -> str:
+    async def process_message(self, message: str, with_logs: bool = False) -> str:
         """
         Processes an incoming message using a two-stage Logic LLM -> Talk LLM flow,
         with support for parallel tool calls.
         """
+        admin_portal_logs: list[Log] = []
         # 1. Log incoming message (no changes here)
         self.call_state.conversation_log.append({"timestamp": datetime.now().isoformat(), "speaker": "user", "message": message})
         print(f"💬 USER INPUT | {message}")
@@ -2426,7 +2428,12 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
         # Check if the restaurant is open
         is_open, hours_str = is_restaurant_open(self.restaurant_config)
         if not is_open:
-            return f"Hola 😊 Por ahora {self.restaurant_config['name']} está cerrado. Nuestro horario de atención es:\n\n{hours_str}"
+            return_val = f"Hola 😊 Por ahora {self.restaurant_config['name']} está cerrado. Nuestro horario de atención es:\n\n{hours_str}"
+
+            if with_logs:
+                return return_val, admin_portal_logs
+
+            return return_val
 
         # =================================================================
         # STAGE 1: LOGIC & ACTION
@@ -2619,8 +2626,15 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
         if not contents:
             contents.append(types.Content(role="user", parts=[types.Part(text=message)]))
 
-        print(f"🧠 LOGIC LLM REQUEST | State: {self._serialize_call_state_for_logging()}")
-        
+        state_for_logging = self._serialize_call_state_for_logging()
+        print(f"🧠 LOGIC LLM REQUEST | State: {state_for_logging}")
+        if with_logs:
+            admin_portal_logs.append({
+                "type": "system",
+                "title": "[Logic]: LLM REQUEST",
+                "body": f"{state_for_logging}"
+            })
+
         try:
             # 1B: Call the Logic LLM
             logic_response = await self.gemini_client.aio.models.generate_content(
@@ -2641,6 +2655,13 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             if not function_calls:
                  # This is a fallback in case the LLM violates instructions and doesn't call a tool
                 print("Warning: Logic LLM did not return a function call.")
+
+                if with_logs:
+                    admin_portal_logs.append({
+                        "type": "system",
+                        "title": "[Warning]: LLM logic not func call"
+                    })
+
                 briefing.executed_actions.append(ActionSummary(
                     tool_name="provide_direct_response_instruction",
                     tool_args={"instruction": "No estoy seguro de cómo responder. Por favor, reformula tu pregunta."},
@@ -2669,6 +2690,13 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     
                     print(f"🔧 EXECUTING TOOL | {tool_name} | Args: {tool_args}")
 
+                    if with_logs:
+                        admin_portal_logs.append({
+                            "type": "info",
+                            "title": "[Tool]: Exec tool",
+                            "body": f"Tool: {tool_name}\nArgs: {tool_args}"
+                        })
+
                     if tool_name == "provide_direct_response_instruction":
                         # This is our dummy tool. The "result" is just the instruction itself.
                         tool_result = tool_args.get("instruction", "No se proporcionó instrucción.")
@@ -2685,6 +2713,13 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                         tool_result = f"Error: La herramienta '{tool_name}' no fue encontrada."
 
                     print(f"✅ TOOL RESULT | {tool_name} | Result: {str(tool_result)}")
+
+                    if with_logs:
+                        admin_portal_logs.append({
+                            "type": "info",
+                            "title": "[Tool]: Result tool",
+                            "body": f"Tool: {tool_name}\nResult: {str(tool_result)}"
+                        })
                     
                     # Add the action and its result to our briefing
                     briefing.executed_actions.append(ActionSummary(
@@ -2703,11 +2738,27 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             # 2B: Log and return the final response
             self.call_state.conversation_log.append({"timestamp": datetime.now().isoformat(), "speaker": "assistant", "message": final_bot_response})
             print(f"🤖 BOT RESPONSE | {final_bot_response}")
+
+            if with_logs:
+                return final_bot_response, admin_portal_logs
+
             return final_bot_response
 
         except Exception as e:
             logger.exception("FATAL Error in process_message loop")
-            return "Disculpa, estoy teniendo problemas técnicos en este momento. Por favor, intenta de nuevo en unos minutos. 🤖"
+            resturn_val = "Disculpa, estoy teniendo problemas técnicos en este momento. Por favor, intenta de nuevo en unos minutos. 🤖"
+
+            if with_logs:
+                admin_portal_logs.append({
+                    "type": "error",
+                    "title": "[Error]: Fatal process_message loop",
+                    "body": f"Fatal: {e}"
+                })
+
+            if with_logs:
+                return resturn_val, admin_portal_logs
+
+            return resturn_val
 
 
 class MultiRestaurantConversationManager:

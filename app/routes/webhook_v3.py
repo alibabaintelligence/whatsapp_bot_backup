@@ -1,7 +1,8 @@
 """
 Webhook V3 - Multi-Restaurant Support with Phone Number ID Routing
 """
-from fastapi import APIRouter, Depends, Request, HTTPException
+from fastapi import APIRouter, Request, HTTPException
+import asyncio
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 import json
@@ -13,6 +14,7 @@ import hashlib
 
 from app.services.restaurant_manager import get_restaurant_manager
 from app.services.whatsapp_agent_v3 import MultiRestaurantConversationManager
+from app.services.admin_portal import send_msg_to_admin_portal
 
 # Router configuration
 router = APIRouter(prefix="/webhook", tags=["webhook"])
@@ -216,16 +218,24 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
             except Exception as e:
                 print(f"⚠️ Could not mark as read/typing: {e}")
 
+
+        # Extract message text
+        text_content = message.get("text", {})
+        message_body = text_content.get("body", "").strip()
+
+        asyncio.create_task(send_msg_to_admin_portal(
+            phone_number_id=phone_number_id,
+            customer_phone_number=customer_phone,
+            msg_inception="customer",
+            msg_text=message_body
+        ))
+
         # Process text and location messages
-        if message_type == "text":
-            # Extract message text
-            text_content = message.get("text", {})
-            message_body = text_content.get("body", "").strip()
-            
+        if message_type == "text":            
             if not message_body:
                 print(f"⚠️ {customer_phone} → {restaurant_name}: empty message")
                 return
-                
+
         elif message_type == "location":
             # Extract location data
             location_data = message.get("location", {})
@@ -237,6 +247,23 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
             if not latitude or not longitude:
                 print(f"⚠️ {customer_phone} → {restaurant_name}: location missing coordinates")
                 error_response = "No pude obtener las coordenadas de tu ubicación. ¿Podrías enviarla de nuevo? 📍"
+
+                log_body: str = f"""Failure: {customer_phone} → {restaurant_name}: location missing coordinates\n\n{json.dumps(message)}"""
+
+                asyncio.create_task(send_msg_to_admin_portal(
+                    phone_number_id=phone_number_id,
+                    customer_phone_number=customer_phone,
+                    msg_inception="ai",
+                    msg_text=error_response,
+                    logs=[
+                        {
+                            "type": "error",
+                            "title": '[Error]: message_type == "location"',
+                            "body": log_body
+                        }
+                    ]
+                ))
+
                 if not just_return:
                     await send_whatsapp_message(phone_number_id, customer_phone, error_response)
                     return
@@ -258,27 +285,50 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
             print(f"⚠️ {customer_phone} → {restaurant_name}: unsupported type '{message_type}'")
             
             unsupported_response = f"Hola! 😊 Solo puedo procesar mensajes de texto y ubicaciones. ¿Podrías escribir tu pedido o enviar tu ubicación? 📍"
+
+            log_body: str = f"""Failure: {customer_phone} → {restaurant_name}: unsupported type '{message_type}'\n\n{json.dumps(message)}"""
+
+            asyncio.create_task(send_msg_to_admin_portal(
+                phone_number_id=phone_number_id,
+                customer_phone_number=customer_phone,
+                msg_inception="ai",
+                msg_text=unsupported_response,
+                logs=[
+                    {
+                        "type": "error",
+                        "title": '[Error]: message_type == "unsupported_response"',
+                        "body": log_body
+                    }
+                ]
+            ))
+
             if not just_return:
                 await send_whatsapp_message(phone_number_id, customer_phone, unsupported_response)
                 return
             else:
                 return unsupported_response
-        
-        # print(f"💬 {customer_phone} → {restaurant_name}: '{message_body}'")
-        
+
         # Get or create agent session for this customer and restaurant
         agent = await conversation_manager.get_or_create_session(
             customer_phone, phone_number_id
         )
-        
+
         # Process message through restaurant-specific agent
-        bot_response = await agent.process_message(message_body)
-        
+        bot_response, admin_portal_logs = await agent.process_message(message_body, with_logs=True)
+
         # Save session state
         await conversation_manager.save_session(customer_phone, phone_number_id, agent)
-        
+
         # Send response
         if bot_response:
+            asyncio.create_task(send_msg_to_admin_portal(
+                phone_number_id=phone_number_id,
+                customer_phone_number=customer_phone,
+                msg_inception="ai",
+                msg_text=bot_response,
+                logs=admin_portal_logs
+            ))
+
             if not just_return:
                 await send_whatsapp_message(phone_number_id, customer_phone, bot_response)
             else:
@@ -286,6 +336,22 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
         else:
             # Fallback if processor fails
             fallback_response = f"Disculpa, tengo problemas técnicos en {restaurant_name}. ¿Podrías intentar de nuevo? 🤖"
+            log_body: str = f"""Failure: {restaurant_name} → {customer_phone}"""
+
+            asyncio.create_task(send_msg_to_admin_portal(
+                phone_number_id=phone_number_id,
+                customer_phone_number=customer_phone,
+                msg_inception="ai",
+                msg_text=fallback_response,
+                logs=[
+                    {
+                        "type": "error",
+                        "title": '[Error]: NULL bot_response',
+                        "body": log_body
+                    }
+                ]
+            ))
+
             if not just_return:
                 await send_whatsapp_message(phone_number_id, customer_phone, fallback_response)
                 print(f"⚠️ {restaurant_name} → {customer_phone}: [FALLBACK]")
@@ -299,6 +365,23 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
         error_response = "Disculpa, ocurrió un error procesando tu mensaje. Se reportó el error al equipo de soporte. 😅"
         try:
             if customer_phone and phone_number_id:
+
+                log_body: str = f"""Failure: {e}"""
+
+                asyncio.create_task(send_msg_to_admin_portal(
+                    phone_number_id=phone_number_id,
+                    customer_phone_number=customer_phone,
+                    msg_inception="ai",
+                    msg_text=error_response,
+                    logs=[
+                        {
+                            "type": "error",
+                            "title": '[Error]: System level error',
+                            "body": log_body
+                        }
+                    ]
+                ))
+
                 if not just_return:
                     await send_whatsapp_message(phone_number_id, customer_phone, error_response)
                 else:
