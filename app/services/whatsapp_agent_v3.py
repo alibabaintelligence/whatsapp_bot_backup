@@ -25,6 +25,19 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
 
+def serialize(obj):
+    if isinstance(obj, (str, int, float, bool)) or obj is None:
+        return obj
+    elif isinstance(obj, list):
+        return [serialize(item) for item in obj]
+    elif isinstance(obj, dict):
+        return {k: serialize(v) for k, v in obj.items()}
+    elif hasattr(obj, '__dict__'):
+        return serialize(vars(obj))
+    else:
+        return str(obj)  # fallback: convierte a string
+
+
 def is_restaurant_open(restaurant_config: Dict[str, Any]) -> Tuple[bool, str]:
     """
     Checks if the restaurant is currently open based on its operating hours and timezone.
@@ -1271,12 +1284,19 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             "recent_tool_calls_count": len(self.call_state.recent_tool_calls),
         }
 
-    async def add_item_to_order(self, item_id: str, quantity: int = 1, modifier_ids: list = None) -> str:
+    async def add_item_to_order(self, item_id: str, quantity: int = 1, modifier_ids: list = None, admin_portal_logs: list[Log] = []) -> str:
         """
         Adds an item to the order. If the item has required modifiers, it's
         added as incomplete. Otherwise, it's added as complete.
         Now supports optional modifier_ids to add modifiers in the same call.
         """
+        if len(admin_portal_logs) > 0:
+            admin_portal_logs.append({
+                "type": "info",
+                "title": "[TOOL]: add_item_to_order",
+                "body": f'item_id="{item_id}", quantity={quantity}, modifier_ids={modifier_ids}'
+            })
+
         print(f"[TOOL] add_item_to_order: item_id='{item_id}', quantity={quantity}, modifier_ids={modifier_ids}")
         async with self.call_state._lock:
             base_item = self.validator.item_lookup.get(item_id)
@@ -1314,10 +1334,64 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             if not item_modifier_groups and item_category:
                 item_modifier_groups = item_category.get("default_modifier_groups", [])
 
+            # Exceptions
+            base_item_modifier_exceptions = base_item.get("modifier_exceptions", None)
+            if base_item_modifier_exceptions is not None:
+                base_item_modifier_exceptions_include = base_item_modifier_exceptions.get("include", None)
+                base_item_modifier_exceptions_exclude = base_item_modifier_exceptions.get("exclude", None)
+
+            if len(admin_portal_logs) > 0:
+                admin_portal_logs.append({
+                    "type": "info",
+                    "title": "[TOOL]: add_item_to_order",
+                    "body": json.dumps({
+                        "default_modifier_groups": item_modifier_groups
+                    })
+                })
+
+            # Add include
+            if base_item_modifier_exceptions_include is not None:
+                if len(admin_portal_logs) > 0:
+                    admin_portal_logs.append({
+                        "type": "info",
+                        "title": "[TOOL]: add_item_to_order",
+                        "body": json.dumps({
+                            "include": base_item_modifier_exceptions_include
+                        })
+                    })
+
+                item_modifier_groups = list(set(item_modifier_groups) | set(base_item_modifier_exceptions_include))
+
+            # Delete exclude
+            if base_item_modifier_exceptions_exclude is not None:
+                if len(admin_portal_logs) > 0:
+                    admin_portal_logs.append({
+                        "type": "info",
+                        "title": "[TOOL]: add_item_to_order",
+                        "body": json.dumps({
+                            "exclude": base_item_modifier_exceptions_exclude
+                        })
+                    })
+
+                item_modifier_groups = [
+                    x for x in item_modifier_groups 
+                    if x not in base_item_modifier_exceptions_exclude
+                ]
+
             for group_id in item_modifier_groups:
                 group = modifier_groups_map.get(group_id)
                 if group and group.get("required"):
                     required_modifiers.append(group)
+            
+            if len(admin_portal_logs) > 0:
+                admin_portal_logs.append({
+                    "type": "info",
+                    "title": "[TOOL]: add_item_to_order",
+                    "body": json.dumps({
+                        "default_modifier_groups": item_modifier_groups,
+                        "required_modifiers": required_modifiers
+                    })
+                })
 
             # Create the OrderItem
             new_item = OrderItem(
@@ -1471,7 +1545,10 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             return result
 
     async def add_modifier_to_item(
-        self, item_id: str, modifier_ids: list = None, modifier_id: str = None
+        self, item_id: str,
+        modifier_ids: list = None,
+        modifier_id: str = None,
+        admin_portal_logs: list[Log] = []
     ) -> str:
         """
         Adds one or more modifiers to an incomplete item in the order.
@@ -1700,7 +1777,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 self._record_tool_call("add_modifier_to_item", result)
                 return result
 
-    async def remove_modifier_from_item(self, item_id: str, modifier_ids: list) -> str:
+    async def remove_modifier_from_item(self, item_id: str, modifier_ids: list, admin_portal_logs: list[Log] = []) -> str:
         """Remove modifiers from an item in the order."""
         print(f"[TOOL] remove_modifier_from_item: item_id='{item_id}', modifier_ids={modifier_ids}")
         
@@ -1977,7 +2054,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
         
         return response
 
-    async def remove_item_from_order(self, item_description: str, quantity: int = 1) -> str:
+    async def remove_item_from_order(self, item_description: str, quantity: int = 1, admin_portal_logs: list[Log] = []) -> str:
         """Remove items from the order."""
         print(
             f"[TOOL] remove_item_from_order: item_description='{item_description}', quantity={quantity}"
@@ -2010,6 +2087,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
         phone: Optional[str] = None,
         order_type: Optional[str] = None,
         delivery_address: Optional[str] = None,
+        admin_portal_logs: list[Log] = []
     ) -> str:
         """Saves customer info and uses detailed validation to provide
         specific feedback on addresses."""
@@ -2201,7 +2279,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             "message": "No pude validar esa dirección. Por favor proporciona una dirección más específica."
         }
 
-    async def confirm_suggested_address(self) -> str:
+    async def confirm_suggested_address(self, admin_portal_logs: list[Log] = []) -> str:
         """Confirm a previously suggested address from Google Maps."""
         print(f"[TOOL] confirm_suggested_address")
         
@@ -2218,7 +2296,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
         else:
             return validation_result.get("message", "Hubo un problema validando esa dirección. ¿Puedes proporcionar una dirección más específica?")
 
-    async def process_location_coordinates(self, latitude: float, longitude: float, name: str = "", address: str = "") -> str:
+    async def process_location_coordinates(self, latitude: float, longitude: float, name: str = "", address: str = "", admin_portal_logs: list[Log] = []) -> str:
         """Process location coordinates shared by the customer via WhatsApp location message."""
         print(
             f"[TOOL] process_location_coordinates: lat={latitude}, lng={longitude}, name='{name}', address='{address}'")
@@ -2298,7 +2376,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             print(f"❌ Error processing location coordinates: {e}")
             return f"Error procesando tu ubicación. ¿Podrías enviar tu dirección por texto?"
 
-    async def confirm_order(self) -> str:
+    async def confirm_order(self, admin_portal_logs: list[Log] = []) -> str:
         """
         Confirms the final order. This tool is now simpler and just validates the state.
         It returns a clear success or failure message for the conversational LLM to handle.
@@ -2341,7 +2419,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
 
         return await self.finalize_order(validation_result["validated_order"])
 
-    async def reset_order(self) -> str:
+    async def reset_order(self, admin_portal_logs: list[Log] = []) -> str:
         """Reset the current order and start fresh."""
         print(f"[TOOL] reset_order")
 
@@ -2648,6 +2726,24 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 ),
             )
 
+            if with_logs:
+                parts = logic_response.candidates[0].content.parts
+
+                if parts:
+                    parts_serialized = []
+                    for part in parts:
+                        serialized_part = serialize(part)
+                        serialized_part.pop("thought_signature", None)
+                        parts_serialized.append(serialized_part)
+
+                    parsed_parts = json.dumps(parts_serialized, ensure_ascii=False, indent=2)
+
+                    admin_portal_logs.append({
+                        "type": "system",
+                        "title": "[Contents]: Gemini contents parts",
+                        "body": parsed_parts
+                    })
+
             # 1C: Execute the tool calls returned by the Logic LLM
             briefing = TalkLLMInput()
             function_calls = logic_response.candidates[0].content.parts
@@ -2706,6 +2802,9 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                             tool_args["quantity"] = 1
                         elif tool_name == "remove_item_from_order" and "quantity" not in tool_args:
                             tool_args["quantity"] = 1
+
+                        if with_logs:
+                            tool_args["admin_portal_logs"] = admin_portal_logs
                         
                         # Execute the real tool
                         tool_result = await tool_map[tool_name](**tool_args)
@@ -2740,6 +2839,12 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             print(f"🤖 BOT RESPONSE | {final_bot_response}")
 
             if with_logs:
+                state_for_logging = self._serialize_call_state_for_logging()
+                admin_portal_logs.append({
+                    "type": "system",
+                    "title": "[Logic]: LLM POST REQUEST",
+                    "body": json.dumps(state_for_logging)
+                })
                 return final_bot_response, admin_portal_logs
 
             return final_bot_response
