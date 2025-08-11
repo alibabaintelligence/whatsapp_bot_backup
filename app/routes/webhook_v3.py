@@ -313,8 +313,10 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
             customer_phone, phone_number_id
         )
 
+        agent.with_logs = True
+
         # Process message through restaurant-specific agent
-        bot_response, admin_portal_logs = await agent.process_message(message_body, with_logs=True)
+        bot_response = await agent.process_message(message_body)
 
         # Save session state
         await conversation_manager.save_session(customer_phone, phone_number_id, agent)
@@ -326,7 +328,7 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
                 customer_phone_number=customer_phone,
                 msg_inception="ai",
                 msg_text=bot_response,
-                logs=admin_portal_logs
+                logs=agent.admin_portal_logs
             ))
 
             if not just_return:
