@@ -114,34 +114,37 @@ async def send_msg_to_admin_portal(
     msg_text: str,
     logs: list[Log] = []
 ):
-    """Send msg to admin portal"""
-    if ADMIN_API_KEY is None:
-        print("[ERROR]: No ADMIN_API_KEY")
-        return
-    if ADMIN_API_ENDPOINT is None:
-        print("[ERROR]: No ADMIN_API_ENDPOINT")
-        return
+    try:
+        """Send msg to admin portal"""
+        if ADMIN_API_KEY is None:
+            print("[ERROR]: No ADMIN_API_KEY")
+            return
+        if ADMIN_API_ENDPOINT is None:
+            print("[ERROR]: No ADMIN_API_ENDPOINT")
+            return
 
-    business_phone_number = await get_display_phone_number(phone_number_id)
-    if business_phone_number is None:
-        return
+        business_phone_number = await get_display_phone_number(phone_number_id)
+        if business_phone_number is None:
+            return
 
-    customer_phone_country_code, customer_phone_number = get_customer_phone_number(customer_phone_number)
-    if customer_phone_country_code is None:
-        return
+        customer_phone_country_code, customer_phone_number = get_customer_phone_number(customer_phone_number)
+        if customer_phone_country_code is None:
+            return
 
-    print(f"[LOG]: business_phone_number: {business_phone_number}")
+        print(f"[LOG]: business_phone_number: {business_phone_number}")
 
-    payload = {
-        "customer_phone_country_code": customer_phone_country_code,
-        "customer_phone_number": customer_phone_number,
-        "business_full_phone_number": business_phone_number,
-        "msg_text": msg_text,
-        "msg_inception": msg_inception,
-        "logs": logs,
-        "key": ADMIN_API_KEY
-    }
+        payload = {
+            "customer_phone_country_code": customer_phone_country_code,
+            "customer_phone_number": customer_phone_number,
+            "business_full_phone_number": business_phone_number,
+            "msg_text": msg_text,
+            "msg_inception": msg_inception,
+            "logs": logs,
+            "key": ADMIN_API_KEY
+        }
 
-    response = await send_msg(payload)
-    print("[LOG]: send_msg_to_admin_portal")
-    print(response)
+        response = await send_msg(payload)
+        print("[LOG]: send_msg_to_admin_portal")
+        print(response)
+    except:
+        pass
