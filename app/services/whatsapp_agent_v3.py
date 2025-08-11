@@ -1284,6 +1284,58 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             "recent_tool_calls_count": len(self.call_state.recent_tool_calls),
         }
 
+    def _hydrate_modifiers(self, base_item: Optional[dict], item_modifier_groups: list[str], admin_portal_logs: list[Log] = []) -> list[str]:
+        if base_item is None: return
+
+        # Exceptions
+        base_item_modifier_exceptions = base_item.get("modifier_exceptions", None)
+        base_item_modifier_exceptions_include = None
+        base_item_modifier_exceptions_exclude = None
+
+        if base_item_modifier_exceptions is not None:
+            base_item_modifier_exceptions_include = base_item_modifier_exceptions.get("include", None)
+            base_item_modifier_exceptions_exclude = base_item_modifier_exceptions.get("exclude", None)
+
+        if len(admin_portal_logs) > 0:
+            admin_portal_logs.append({
+                "type": "info",
+                "title": f"[TOOL]: add_item_to_order: {base_item.get('id')}",
+                "body": json.dumps({
+                    "default_modifier_groups": item_modifier_groups
+                })
+            })
+
+        # Add include
+        if base_item_modifier_exceptions_include is not None:
+            if len(admin_portal_logs) > 0:
+                admin_portal_logs.append({
+                    "type": "info",
+                    "title": f"[TOOL]: add_item_to_order: {base_item.get('id')}",
+                    "body": json.dumps({
+                        "include": base_item_modifier_exceptions_include
+                    })
+                })
+
+            item_modifier_groups = list(set(item_modifier_groups) | set(base_item_modifier_exceptions_include))
+
+        # Delete exclude
+        if base_item_modifier_exceptions_exclude is not None:
+            if len(admin_portal_logs) > 0:
+                admin_portal_logs.append({
+                    "type": "info",
+                    "title": f"[TOOL]: add_item_to_order: {base_item.get('id')}",
+                    "body": json.dumps({
+                        "exclude": base_item_modifier_exceptions_exclude
+                    })
+                })
+
+            item_modifier_groups = [
+                x for x in item_modifier_groups 
+                if x not in base_item_modifier_exceptions_exclude
+            ]
+        
+        return item_modifier_groups
+
     async def add_item_to_order(self, item_id: str, quantity: int = 1, modifier_ids: list = None, admin_portal_logs: list[Log] = []) -> str:
         """
         Adds an item to the order. If the item has required modifiers, it's
@@ -1293,7 +1345,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
         if len(admin_portal_logs) > 0:
             admin_portal_logs.append({
                 "type": "info",
-                "title": "[TOOL]: add_item_to_order",
+                "title": f"[TOOL]: add_item_to_order: {item_id}",
                 "body": f'item_id="{item_id}", quantity={quantity}, modifier_ids={modifier_ids}'
             })
 
@@ -1333,52 +1385,12 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             item_modifier_groups = base_item.get("default_modifier_groups", [])
             if not item_modifier_groups and item_category:
                 item_modifier_groups = item_category.get("default_modifier_groups", [])
-
-            # Exceptions
-            base_item_modifier_exceptions = base_item.get("modifier_exceptions", None)
-            base_item_modifier_exceptions_include = None
-            base_item_modifier_exceptions_exclude = None
-            if base_item_modifier_exceptions is not None:
-                base_item_modifier_exceptions_include = base_item_modifier_exceptions.get("include", None)
-                base_item_modifier_exceptions_exclude = base_item_modifier_exceptions.get("exclude", None)
-
-            if len(admin_portal_logs) > 0:
-                admin_portal_logs.append({
-                    "type": "info",
-                    "title": "[TOOL]: add_item_to_order",
-                    "body": json.dumps({
-                        "default_modifier_groups": item_modifier_groups
-                    })
-                })
-
-            # Add include
-            if base_item_modifier_exceptions_include is not None:
-                if len(admin_portal_logs) > 0:
-                    admin_portal_logs.append({
-                        "type": "info",
-                        "title": "[TOOL]: add_item_to_order",
-                        "body": json.dumps({
-                            "include": base_item_modifier_exceptions_include
-                        })
-                    })
-
-                item_modifier_groups = list(set(item_modifier_groups) | set(base_item_modifier_exceptions_include))
-
-            # Delete exclude
-            if base_item_modifier_exceptions_exclude is not None:
-                if len(admin_portal_logs) > 0:
-                    admin_portal_logs.append({
-                        "type": "info",
-                        "title": "[TOOL]: add_item_to_order",
-                        "body": json.dumps({
-                            "exclude": base_item_modifier_exceptions_exclude
-                        })
-                    })
-
-                item_modifier_groups = [
-                    x for x in item_modifier_groups 
-                    if x not in base_item_modifier_exceptions_exclude
-                ]
+            
+            item_modifier_groups = self._hydrate_modifiers(
+                base_item=base_item,
+                item_modifier_groups=item_modifier_groups,
+                admin_portal_logs=admin_portal_logs
+            )
 
             for group_id in item_modifier_groups:
                 group = modifier_groups_map.get(group_id)
@@ -1388,9 +1400,9 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             if len(admin_portal_logs) > 0:
                 admin_portal_logs.append({
                     "type": "info",
-                    "title": "[TOOL]: add_item_to_order",
+                    "title": f"[TOOL]: add_item_to_order: {item_id}",
                     "body": json.dumps({
-                        "default_modifier_groups": item_modifier_groups,
+                        "item_modifier_groups": item_modifier_groups,
                         "required_modifiers": required_modifiers
                     })
                 })
