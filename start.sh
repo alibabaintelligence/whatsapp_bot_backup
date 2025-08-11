@@ -44,6 +44,6 @@ export WHATSAPP_ACCESS_TOKEN="${WHATSAPP_ACCESS_TOKEN:-}"
 export WHATSAPP_VERIFY_TOKEN="${WHATSAPP_VERIFY_TOKEN:-}"
 export USE_WEBHOOK_V3="${USE_WEBHOOK_V3:-true}"
 export USE_WHATSAPP_AGENT_V2="${USE_WHATSAPP_AGENT_V2:-true}"
-export ENVIRONMENT="${ENVIRONMENT:-dev}"
+export ENVIRONMENT="${ENVIRONMENT:-prod}"
 
 exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8080} 
