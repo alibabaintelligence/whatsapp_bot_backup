@@ -2632,7 +2632,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             admin_portal_logs.append({
                 "type": "system",
                 "title": "[Logic]: LLM REQUEST",
-                "body": f"{state_for_logging}"
+                "body": json.dumps(state_for_logging)
             })
 
         try:
@@ -2687,14 +2687,14 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     fn_call = part.function_call
                     tool_name = fn_call.name
                     tool_args = dict(fn_call.args)
-                    
+
                     print(f"🔧 EXECUTING TOOL | {tool_name} | Args: {tool_args}")
 
                     if with_logs:
                         admin_portal_logs.append({
                             "type": "info",
-                            "title": "[Tool]: Exec tool",
-                            "body": f"Tool: {tool_name}\nArgs: {tool_args}"
+                            "title": f"[Tool]: Exec {tool_name}",
+                            "body": json.dumps(tool_args)
                         })
 
                     if tool_name == "provide_direct_response_instruction":
@@ -2718,7 +2718,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                         admin_portal_logs.append({
                             "type": "info",
                             "title": "[Tool]: Result tool",
-                            "body": f"Tool: {tool_name}\nResult: {str(tool_result)}"
+                            "body": f"- Tool: {tool_name}\n\n- Result: {str(tool_result)}"
                         })
                     
                     # Add the action and its result to our briefing
