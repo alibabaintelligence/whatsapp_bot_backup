@@ -1336,6 +1336,8 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
 
             # Exceptions
             base_item_modifier_exceptions = base_item.get("modifier_exceptions", None)
+            base_item_modifier_exceptions_include = None
+            base_item_modifier_exceptions_exclude = None
             if base_item_modifier_exceptions is not None:
                 base_item_modifier_exceptions_include = base_item_modifier_exceptions.get("include", None)
                 base_item_modifier_exceptions_exclude = base_item_modifier_exceptions.get("exclude", None)
