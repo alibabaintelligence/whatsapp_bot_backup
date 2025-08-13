@@ -669,6 +669,13 @@ Y SIEMPRE SÉ BIEN EXPLÍCITO CON TU RESPUESTA Y LO QUE HICISTE, PARA QUE TALK L
 
                 if not item.is_complete:
                     pending_modifiers = self._format_pending_modifiers(item)
+
+                    self._add_admin_portal_log({
+                        "type": "system",
+                        "title": "[Logic]: Pending groups",
+                        "body": pending_modifiers
+                    })
+
                     order_str += f"\n  📍 ITEM_ID: `{item.item_id}`\n  ⏳ PENDIENTE (completa con add_modifier_to_item): {pending_modifiers}"
                 
                 order_str += "\n"
@@ -1140,6 +1147,12 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
         modifier_groups_map = {
             mg["id"]: mg for mg in self.menu_data.get("modifier_groups", [])
         }
+
+        self._add_admin_portal_log({
+            "type": "system",
+            "title": "[Logic]: item.missing_modifiers",
+            "body": json.dumps(item.missing_modifiers)
+        })
         
         formatted_groups = []
         for group_info in item.missing_modifiers:
@@ -1684,6 +1697,17 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                                 modifier_id = suggested_id  # Use the corrected ID
                                 modifier_data = all_modifiers_map.get(modifier_id)
                                 priority_info = suggested_info['priority'] if suggested_info else "unknown"
+                                self._add_admin_portal_log({
+                                    "type": "system",
+                                    "title": "[Logic]: AUTO-CORRECTED",
+                                    "body": f"'{original_modifier_id}' → '{modifier_id}' (score: {score}, {priority_info})"
+                                })
+                                self._add_admin_portal_log({
+                                    "type": "system",
+                                    "title": "[Logic]: modifier_data",
+                                    "body": json.dumps(modifier_data)
+                                })
+
                                 print(f"🔧 AUTO-CORRECTED: '{original_modifier_id}' → '{modifier_id}' (score: {score}, {priority_info})")
                             else:
                                 # Lower score, ask for confirmation
@@ -1692,16 +1716,33 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     
                     if not modifier_data:
                         return f"Error: El modificador '{modifier_id}' no existe en las opciones pendientes."
-                
+
+                self._add_admin_portal_log({
+                    "type": "system",
+                    "title": "[Logic]: add_modifier_to_item, continue:",
+                    "body": f"{modifier_id}"
+                })
+
                 # Find which group this modifier belongs to and check max constraint
+                # First check in missing modifiers
                 modifier_group_id = None
-                for group in self.menu_data.get("modifier_groups", []):
+                for group in target_item.missing_modifiers:
                     for mod_item in group.get("items", []):
                         if mod_item["id"] == modifier_id:
                             modifier_group_id = group["id"]
                             break
                     if modifier_group_id:
                         break
+
+                # Check in map:
+                if modifier_group_id is None:
+                    for group in self.menu_data.get("modifier_groups", []):
+                        for mod_item in group.get("items", []):
+                            if mod_item["id"] == modifier_id:
+                                modifier_group_id = group["id"]
+                                break
+                        if modifier_group_id:
+                            break
                 
                 # Special handling for ingredient additions to pizzas
                 if modifier_group_id == "ingredientes":
@@ -1715,6 +1756,12 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     if missing_non_ingredient_groups:
                         print(f"🍕 Adding ingredient '{modifier_id}' to incomplete pizza (missing: {[g['id'] for g in missing_non_ingredient_groups]})")
                 
+                self._add_admin_portal_log({
+                    "type": "system",
+                    "title": f"[Logic]: '{modifier_id}' belongs:",
+                    "body": modifier_group_id
+                })
+
                 if modifier_group_id:
                     group_data = modifier_groups_map.get(modifier_group_id)
                     if group_data:
@@ -1775,7 +1822,13 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     # Keep group only if under min requirement
                     if current_selections < min_required:
                         still_missing.append(group)
-            
+
+            self._add_admin_portal_log({
+                "type": "system",
+                "title": "[Logic]: add_modifier_to_item, still_missing",
+                "body": json.dumps(still_missing)
+            })
+
             target_item.missing_modifiers = still_missing
 
             if not still_missing:
