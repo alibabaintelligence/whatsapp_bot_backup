@@ -2254,52 +2254,13 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                         print(f"🧹 [PICKUP] Cleaning up previous delivery state fields")
                         self.call_state.delivery_distance_km = None
                         self.call_state.suggested_address = None
-                        
+                        self.call_state.delivery_fee = None
+
                         # Set pickup location (restaurant address)
                         self.call_state.delivery_address = location.get("address", "")
                         self.call_state.formatted_address = location.get("address", "")
                         
-                        print("🧹 [PICKUP] Cleaning up previous delivery state fields")
-                        # Clean up previous delivery state
-                        self.call_state.delivery_distance_km = None
-                        self.call_state.delivery_fee = None
-                        
-                        # Set coordinates based on restaurant
-                        if restaurant_id == "rocket_pizza":
-                            self.call_state.delivery_lat = 25.6175112
-                            self.call_state.delivery_lng = -100.278095
-                        elif restaurant_id == "todo_empanadas":
-                            self.call_state.delivery_lat = 25.6866
-                            self.call_state.delivery_lng = -100.3161
-                        
-                        # Check PideDirecto delivery fee for pickup order at restaurant location
-                        print(f"🔍 [PICKUP] Checking PideDirecto delivery fee for pickup order at restaurant location:")
-                        print(f"  - Restaurant: {restaurant_id}")
-                        print(f"  - Coordinates: {self.call_state.delivery_lat}, {self.call_state.delivery_lng}")
-                        
-                        from app.services.maps_service import get_delivery_estimate_and_distance
-                        
-                        pidedirecto_result = await get_delivery_estimate_and_distance(
-                            self.call_state.delivery_lat, self.call_state.delivery_lng
-                        )
-                        
-                        if pidedirecto_result and pidedirecto_result.get("success"):
-                            delivery_fee = pidedirecto_result.get("delivery_cost", 0.0)
-                            delivery_available = pidedirecto_result.get("delivery_available", False)
-                            
-                            print(f"✅ [PICKUP] PideDirecto returned delivery fee: ${delivery_fee}")
-                            print(f"✅ [PICKUP] PideDirecto delivery available: {delivery_available}")
-                            
-                            # For pickup, we use PideDirecto's cost calculation but may not charge delivery
-                            self.call_state.delivery_fee = delivery_fee
-                            
-                            result = (f"✅ Pedido configurado para RECOGER en tienda:\n"
-                                    f"📍 {self.call_state.delivery_address}\n"
-                                    f"💰 Costo de envío PideDirecto (pickup): ${delivery_fee}")
-                        else:
-                            print("⚠️ [PICKUP] PideDirecto call failed, using default values")
-                            self.call_state.delivery_fee = 0.0
-                            result = f"✅ Pedido configurado para RECOGER en tienda:\n📍 {self.call_state.delivery_address}"
+                        result = f"✅ Pedido configurado para RECOGER en tienda:\n📍 {self.call_state.delivery_address}"
                         
                         self._record_tool_call("update_customer_info", f"Pickup configurado en: {self.call_state.delivery_address}")
                         return result

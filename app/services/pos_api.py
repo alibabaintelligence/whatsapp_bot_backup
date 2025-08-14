@@ -141,16 +141,16 @@ async def send_order_to_pidedirecto(
 ) -> Dict[str, Any]:
     """
     Sends a validated order to the PideDirecto POS API (for Rocket Pizza).
+    This function now handles both delivery and takeaway (pickup) orders.
     """
     api_key = os.getenv("PIDEDIRECTO_API_KEY")
-    base_url = "https://api.pidedirecto.mx/pidedirectoexternal/"
-    
+    base_url = "https://api.pidedirecto.mx/pidedirectoexternal"
 
     if not api_key or not base_url:
         logger.error("PideDirecto API URL or Key is not configured in environment variables.")
         return {"success": False, "error": "API credentials not configured."}
 
-    # 1. Format the items into a readable string for the driver instructions.
+    # 1. Format the items into a readable string for notes/instructions.
     items_list = []
     for item in validated_order.get('items', []):
         # Use the formatted description from the validator if available
@@ -163,58 +163,62 @@ async def send_order_to_pidedirecto(
                 items_list.append(f"{item['quantity']}x {item['item_name']} ({matching_item.description})")
             else:
                 items_list.append(f"{item['quantity']}x {item['item_name']}")
-    driver_instructions = "Pedido: " + ", ".join(items_list)
+    items_description = ", ".join(items_list)
 
     # 2. Calculate the final total cost.
-    # Note: POS API adds delivery fee automatically, so we only send the items total
-    order_total = validated_order.get('total', 0)
-    
-    # Log order details for debugging
-    print(f"📦 [POS API] Order Details:")
-    print(f"  - Items Total: ${order_total}")
-    print(f"  - Delivery Fee (NOT included): ${getattr(call_state, 'delivery_fee', 0)}")
-    print(f"  - Items:")
-    for item in validated_order.get('items', []):
-        print(f"    * {item['quantity']}x {item['item_name']} - ${item['price']}")
-        if 'formatted_description' in item:
-            print(f"      Modifiers: {item['formatted_description']}")
+    order_total = validated_order.get("total", 0)
 
     # 3. Generate a unique external ID for tracking.
-    external_order_id = f"RIKOMX-{call_state.user_phone}-{int(datetime.now().timestamp())}"
+    external_order_id = (
+        f"RIKOMX-{call_state.user_phone}-{int(datetime.now().timestamp())}"
+    )
 
-    # 4. Build the final request payload.
-    payload = {
-        "storeId": "5f60c58c-12ca-4fc9-8184-f663fa9baf00",
-        "customerName": call_state.user_name,
-        "customerPhoneNumber": call_state.user_phone,
-        "customerAddress": {
-            "location": {
-                "lat": getattr(call_state, "delivery_lat", None),
-                "lng": getattr(call_state, "delivery_lng", None)
+    # 4. Build the request headers.
+    headers = {"x-api-key": api_key, "Content-Type": "application/json"}
+
+    # 5. Determine if it's a delivery or takeaway order and build payload accordingly.
+    if call_state.order_type == "pickup":
+        logger.info("📦 [POS API] Creating a Takeaway Order for PideDirecto")
+        url = f"{base_url}/createTakeAwayOrder"
+        payload = {
+            "storeId": "5f60c58c-12ca-4fc9-8184-f663fa9baf00",
+            "customerName": call_state.user_name,
+            "customerPhoneNumber": call_state.user_phone,
+            "paymentMethod": "CASH",
+            "orderCost": f"{order_total:.2f}",
+            "externalOrderId": external_order_id,
+            "webhookUrl": "https://whatsapp-multi-restaurant-bot.fly.dev/",
+            "notes": items_description,
+        }
+    else:  # Default to delivery
+        logger.info("🚚 [POS API] Creating a Delivery Order for PideDirecto")
+        url = f"{base_url}/createDeliveryOrder"
+        payload = {
+            "storeId": "5f60c58c-12ca-4fc9-8184-f663fa9baf00",
+            "customerName": call_state.user_name,
+            "customerPhoneNumber": call_state.user_phone,
+            "customerAddress": {
+                "location": {
+                    "lat": getattr(call_state, "delivery_lat", None),
+                    "lng": getattr(call_state, "delivery_lng", None),
+                },
+                "street": getattr(call_state, "formatted_address", None),
+                "instructions": "",
             },
-            "street": getattr(call_state, "formatted_address", None),
-            "instructions": driver_instructions,
-        },
-        "paymentMethod": "CASH",
-        "orderCost": f"{order_total:.2f}",
-        "pickupTime": None,
-        "driverInstructions": "",
-        "askDriverForOrderPhoto": False,
-        "askDriverForSurvey": False,
-        "externalOrderId": external_order_id,
-        "webhookUrl": None
-    }
-
-    headers = {
-        "x-api-key": api_key,
-        "Content-Type": "application/json"
-    }
-
-    url = f"{base_url}/createDeliveryOrder"
+            "paymentMethod": "CASH",
+            "orderCost": f"{order_total:.2f}",
+            "pickupTime": None,
+            "driverInstructions": "",
+            "askDriverForOrderPhoto": False,
+            "askDriverForSurvey": False,
+            "externalOrderId": external_order_id,
+            "webhookUrl": "https://whatsapp-multi-restaurant-bot.fly.dev/",
+            "notes": items_description
+        }
 
     try:
         async with httpx.AsyncClient() as client:
-            logger.info(f"Sending order to PideDirecto POS: {payload}")
+            logger.info(f"Sending order to PideDirecto POS ({call_state.order_type}): {payload}")
             response = await client.post(url, json=payload, headers=headers)
             response.raise_for_status()
             data = response.json()
