@@ -38,79 +38,79 @@
         {
           "id": "sunfire",
           "name": "Sunfire",
-          "price": 260,
+          "price": 0,
           "description": "Jamón Serrano, Chistorra, Aceitunas y Pimiento Verde"
         },
         {
           "id": "rocket",
           "name": "Rocket",
-          "price": 260,
+          "price": 0,
           "description": "Pepperoni, Jamón, Champiñones, Cebolla, Aceitunas, Pimiento y Jalapeño"
         },
         {
           "id": "supernova",
           "name": "Supernova",
-          "price": 260,
+          "price": 0,
           "description": "Pepperoni, Jamón Tocino, Chorizo y Salchicha Italiana"
         },
         {
           "id": "fireball",
           "name": "Fireball",
-          "price": 260,
+          "price": 0,
           "description": "Boneless de pollo y nuestra salsa galactica"
         },
         {
           "id": "bbq_chicken_pizza",
           "name": "Bbq Chicken Pizza",
-          "price": 260,
+          "price": 0,
           "description": "Base salsa Bbq casera, pollo a la plancha, cebolla morada, tocino y jalapeños"
         },
         {
           "id": "kriptonita",
           "name": "Kriptonita",
-          "price": 260,
+          "price": 0,
           "description": "Espinacas, Tomate, Aceite de olivo y Queso parmesano"
         },
         {
           "id": "vader",
           "name": "Vader",
-          "price": 260,
+          "price": 0,
           "description": "Base Mantequilla y Ajo, Camarones, Pimiento verde y Cebolla morada"
         },
         {
           "id": "space_invader",
           "name": "Space Invader",
-          "price": 260,
+          "price": 0,
           "description": "Camarones, Pimiento verde, Cebolla morada y Aceitunas"
         },
         {
           "id": "venus",
           "name": "Venus",
-          "price": 260,
+          "price": 0,
           "description": "Champiñones, Cebolla morada, Aceitunas, Pimiento verde"
         },
         {
           "id": "cosmic_pizza_vegana",
           "name": "Cosmic Pizza 100% Vegana",
-          "price": 260,
+          "price": 0,
           "description": "Queso 100% vegano a base de aceite de coco, boneless de coliflor, pimiento y cebolla morada"
         },
         {
           "id": "ufo",
           "name": "UFO",
-          "price": 260,
+          "price": 0,
           "description": "Jamón Serrano, Higo, Queso de Cabra y Arugula"
         },
         {
           "id": "houston_we_have_problem",
           "name": "Houston We Have a Problem",
-          "price": 260,
+          "price": 0,
           "description": "En colaboración con Ladys BBQ- Pizza Grande con base de salsa bbq, smoked brisket, cebolla morada y jalapeño"
         },
         {
           "id": "mooncheese",
           "name": "MoonCheese",
-          "price": 260,
+          "price": 0,
           "description": "Deliciosa pizza de 4 quesos( Mozarella, Chéster, Monterey Jack & Cheddar)"
         }
       ]
@@ -421,9 +421,9 @@
       "min_select": 1,
       "max_select": 1,
       "items": [
-        { "id": "tamano_planetaria", "name": "Planetaria", "price": 0 },
-        { "id": "tamano_galactica",  "name": "Galáctica",  "price": 20 },
-        { "id": "tamano_universal",  "name": "Universal",  "price": 40 }
+        { "id": "tamano_planetaria", "name": "Planetaria (Mediana Estelar)", "price": 260 },
+        { "id": "tamano_galactica",  "name": "Galáctica (Grande Estelar)",  "price": 280 },
+        { "id": "tamano_universal",  "name": "Universal (Familiar Estelar)",  "price": 300 }
       ]
     },
     {

@@ -607,7 +607,42 @@ Y SIEMPRE SÉ BIEN EXPLÍCITO CON TU RESPUESTA Y LO QUE HICISTE, PARA QUE TALK L
             if len(items) <= 8:  # Show all items if 8 or fewer
                 for item in items:
                     description = item.get('description', '')
-                    menu_str += f"- {item['name']} → ID:`{item['id']}` - ${item['price']} - {description}\n"
+                    price = item.get('price', 0)
+
+                    # Check if the item has required modifier groups to determine if price is variable
+                    has_required_modifiers = False
+                    if "default_modifier_groups" in category:
+                        for group_id in category["default_modifier_groups"]:
+                            for group in self.menu_data.get("modifier_groups", []):
+                                if group["id"] == group_id and group.get("required", False):
+                                    has_required_modifiers = True
+                                    break
+                            if has_required_modifiers:
+                                break
+                    
+                    price_str = f"${price}"
+                    # Special handling for Estelares: Show prices by size from tamano modifiers
+                    if category['name'] == "ESTELARES" and price == 0:
+                        tamano_group = next((g for g in self.menu_data.get("modifier_groups", []) if g["id"] == "tamano"), None)
+                        if tamano_group:
+                            size_prices = [f"{opt['name']} ${opt['price']}" for opt in tamano_group.get("items", [])]
+                            price_str = f"({' / '.join(size_prices)})"
+                        else:
+                            price_str = "(precio según tamaño)"
+                    if price == 0 and has_required_modifiers:
+                        # Find the first required modifier group to hint at what determines the price
+                        first_required_group_name = "opciones"
+                        if "default_modifier_groups" in category:
+                            for group_id in category["default_modifier_groups"]:
+                                for group in self.menu_data.get("modifier_groups", []):
+                                    if group["id"] == group_id and group.get("required", False):
+                                        first_required_group_name = group.get("name", "opciones").lower()
+                                        break
+                                if first_required_group_name != "opciones":
+                                    break
+                        price_str = f"(precio según {first_required_group_name})"
+
+                    menu_str += f"- {item['name']} → ID:`{item['id']}` - {price_str} - {description}\n"
             else:  # Compact display for larger categories
                 # Show first 6 items
                 for item in items:
@@ -739,7 +774,24 @@ REGLAS IMPORTANTES:
 • Para modificadores: usa MODIFIER_IDs de PENDIENTE (ej: `pepperoni`, `orilla_mozarella`)
 • MAPEO DE TAMAÑOS: "grande" = `tamano_galactica`, "familiar"/"extra grande" = `tamano_universal`
 • NUNCA instruyas al agente que diga "confirmado" o "todo listo" sin que confirm_order() haya retornado success=True
+• Para items con precio variable (mostrados como "(precio según ...)"), SIEMPRE incluye en tu instrucción al Talk LLM que el precio final depende de las opciones seleccionadas, y lista los precios por opción si es relevante (ej: precios por tamaño).
+• Si el input del usuario es parcial (ej. "mediana" pero sin ítem), instrúyele al Talk LLM que confirme lo que sí se entendió y que pida la información faltante. NO ignores el contexto parcial.
+"""
 
+        # Restaurant-specific rules
+        if self.restaurant_config and self.restaurant_config.get('id') == 'rocket_pizza':
+            guidelines += """
+• ESPECÍFICO PARA ESTELARES: Todos los items en ESTELARES tienen precios por tamaño: Mediana Estelar $260, Grande Estelar $280, Familiar Estelar $300. SIEMPRE usa estos precios cuando menciones o respondas sobre precios de Estelares. NO confundas con precios de Arma Tu Pizza.
+• Ejemplo para Estelares: Si preguntan por precio de 'rocket', instruye: "Precio según tamaño: Mediana Estelar $260, Grande Estelar $280, Familiar Estelar $300. Ask which size they want."
+• MANEJO DE PEDIDOS CON TAMAÑO: Si el usuario especifica tamaño al pedir (ej: "sunfire mediana", "rocket grande"), USA add_item_to_order CON modifier_ids. ES OBLIGATORIO.
+  - "mediana" → modifier_ids=['tamano_planetaria']
+  - "grande" → modifier_ids=['tamano_galactica']
+  - "familiar" → modifier_ids=['tamano_universal']
+• EJEMPLO DE LLAMADA #1: si el usuario pide "una rocket grande", la llamada DEBE ser add_item_to_order(item_id='rocket', modifier_ids=['tamano_galactica'])
+• EJEMPLO DE LLAMADA #2: si el usuario pide "sunfire mediana y supernova grande", las llamadas DEBEN ser add_item_to_order(item_id='sunfire', modifier_ids=['tamano_planetaria']) y LUEGO add_item_to_order(item_id='supernova', modifier_ids=['tamano_galactica']).
+"""
+
+        guidelines += f"""
 FLUJO DE ACCIONES:
 1. Si hay PENDIENTE → completa con `add_modifier_to_item(item_id, modifier_ids)`
 2. Cliente pide nuevo item:
@@ -948,6 +1000,17 @@ IMPORTANTE: NO tienes acceso directo al menú. Si necesitas mostrar información
     - Emoción: 🔥 ¡Está buenísimo! / ✨ ¡Increíble!
   * NO abuses, pero sí sé expresivo y natural
 - Brevedad: Respuestas concisas pero completas
+- Evita repeticiones: No repitas palabras o frases innecesariamente en la misma respuesta (ej. no digas 'Venus Venus Venus').
+
+[PRINCIPIOS DE TRANSPARENCIA]
+Tu objetivo es ser un asistente útil y transparente, nunca ocultar problemas.
+1.  **CONFIRMA LO ENTENDIDO, EXPÓN LO FALTANTE**: Si el Logic LLM te indica que falta información pero el usuario ya dio parte de ella (ej. el tamaño pero no el ítem), SIEMPRE confirma lo que sí entendiste antes de volver a preguntar.
+    -   **MALO**: Usuario: "una pizza mediana". Bot: "¿Qué pizza quieres?".
+    -   **BUENO**: Usuario: "una pizza mediana". Bot: "¡Entendido! ¿Qué tipo de pizza mediana te gustaría?".
+2.  **NO ASUMAS, CLARIFICA**: Si la instrucción es resolver una ambigüedad, sé explícito sobre las opciones.
+    -   **Ejemplo**: "¡Claro! Con pepperoni tenemos la Rocket y la Supernova. ¿Cuál de las dos prefieres?".
+3.  **REPORTA ERRORES DE FRENTE**: Si recibes un mensaje de error (ej. "Ítem no encontrado"), comunícalo directamente al usuario de forma amable.
+    -   **Ejemplo**: "¡Uy! Parece que ese producto no lo encontré en el menú. ¿Podrías verificar el nombre, por favor? 🙏".
 
 [REGLAS CRÍTICAS DE COMUNICACIÓN]
 1. **NUNCA uses términos técnicos**: No digas "ID", "modifier", "tool result", etc.
@@ -1009,11 +1072,17 @@ NO uses frases como "He confirmado tu dirección" sin mostrar los detalles compl
 - **Pickup tipo seleccionado (NO confirmado)**: "Tu pedido será para recoger en: [dirección]. ¿Qué deseas ordenar?"
 - **Pickup con items completos (NO confirmado)**: "Tu carrito para recoger está completo. ¿Deseas confirmar para enviarlo a cocina?"
 - **Errores**: "No pude hacer [X] porque [razón]. Puedes intentar [alternativa]."
-- **SOLO después de confirmar**: "¡Perfecto! Tu pedido fue confirmado y enviado a cocina."
-
-REGLA CRÍTICA PARA PICKUP:
-- NUNCA digas "ya está listo para que pases por él" si order_confirmed_in_pos es False
-- USA: "¿Deseas confirmar tu pedido?" o "¿Procedemos a confirmar?"
+  1012|- **SOLO después de confirmar**: "¡Perfecto! Tu pedido fue confirmado y enviado a cocina."
+  1013|
+  1014|[PRECIOS VARIABLES Y MODIFICADORES]
+  1015|Cuando el Logic LLM te indique que un producto tiene un precio variable (ej. "precio según tamaño"), explícalo claramente al cliente.
+  1016|- Ofrece los precios de las opciones más comunes si la instrucción te los da.
+  1017|- Ejemplo: "Nuestras pizzas Estelares tienen diferentes precios según el tamaño. La mediana cuesta $260 y la grande $280. ¿Cuál prefieres?"
+  1018|- Si no tienes los precios específicos, pregunta de forma abierta: "El precio de la pizza depende del tamaño. ¿En qué tamaño te gustaría para darte el costo exacto?"
+  1019|
+  1020|REGLA CRÍTICA PARA PICKUP:
+  1021|- NUNCA digas "ya está listo para que pases por él" si order_confirmed_in_pos es False
+  1022|- USA: "¿Deseas confirmar tu pedido?" o "¿Procedemos a confirmar?"
 
 [CUANDO INTERPRETAS INSTRUCCIONES DE ESTADO]
 Si recibes instrucciones como "Show order summary" o "Display cart status":
@@ -1834,12 +1903,13 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             if not still_missing:
                 target_item.is_complete = True
                 modifier_list = ", ".join(added_modifiers)
-                result = f"Successfully configured {target_item.name} with modifiers: {target_item.description}. Item now complete."
+                result = f"Se ha configurado '{target_item.name}' con las opciones: {target_item.description}. El artículo ya está completo."
                 self._record_tool_call("add_modifier_to_item", result)
                 return result
             else:
                 modifier_list = ", ".join(added_modifiers)
-                result = f"Added modifiers to {target_item.name}: {modifier_list}. Still incomplete - {len(still_missing)} missing."
+                missing_names = [m['name'] for m in still_missing]
+                result = f"Agregado(s) a {target_item.name}: {modifier_list}. Todavía incompleto. Faltan las siguientes opciones: {', '.join(missing_names)}."
                 self._record_tool_call("add_modifier_to_item", result)
                 return result
 
