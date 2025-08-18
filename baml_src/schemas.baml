@@ -39,3 +39,62 @@ class ConversationState {
   order_type string?
   has_missing_required_fields bool?
 }
+
+// Tool action classes (typed tool calling)
+class AddItemToOrder {
+  tool_name "add_item_to_order"
+  item_id string
+  quantity int?
+  modifier_ids string[]?
+}
+
+class AddModifierToItem {
+  tool_name "add_modifier_to_item"
+  item_id string
+  modifier_ids string[]
+}
+
+class RemoveModifierFromItem {
+  tool_name "remove_modifier_from_item"
+  item_id string
+  modifier_ids string[]
+}
+
+class RemoveItemFromOrder {
+  tool_name "remove_item_from_order"
+  item_description string
+  quantity int?
+}
+
+class UpdateCustomerInfo {
+  tool_name "update_customer_info"
+  name string?
+  phone string?
+  order_type string?
+  delivery_address string?
+}
+
+class ConfirmSuggestedAddress {
+  tool_name "confirm_suggested_address"
+}
+
+class ProcessLocationCoordinates {
+  tool_name "process_location_coordinates"
+  latitude float
+  longitude float
+  name string?
+  address string?
+}
+
+class ConfirmOrder {
+  tool_name "confirm_order"
+}
+
+class ResetOrder {
+  tool_name "reset_order"
+}
+
+class ProvideDirectResponseInstruction {
+  tool_name "provide_direct_response_instruction"
+  instruction string
+}

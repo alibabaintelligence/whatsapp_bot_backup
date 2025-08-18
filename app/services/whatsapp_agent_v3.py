@@ -1504,6 +1504,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
         async with self.call_state._lock:
             base_item = self.validator.item_lookup.get(item_id)
             if not base_item:
+
                 # Try BAML-based suggestion for item IDs
                 try:
                     lines: List[str] = []
@@ -2833,22 +2834,50 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     has_missing_required_fields=bool(has_missing),
                 )
                 menu_obj = Menu(raw_text=menu_snippet)
-                plan = b.PlanActions(
+                # Build all dynamic sections your prompt expects
+                context_str = self._build_logic_prompt()
+                order_str = "\nORDEN ACTUAL:\n" + ("Vacía" if not self.call_state.items else "")
+                if self.call_state.items:
+                    total = 0
+                    for it in self.call_state.items:
+                        total += it.final_price * it.quantity
+                    order_str += f"\nTOTAL: ${total:.2f}\n"
+                customer_str = f"CLIENTE:\nNombre: {self.call_state.user_name or 'Pendiente'}\nTeléfono: {self.call_state.user_phone or 'Pendiente'}\nTipo pedido: {self.call_state.order_type or 'No especificado'}\n"
+                order_status_str = "\nESTADO DEL PEDIDO:\n"
+                if self.call_state.order_confirmed_in_pos:
+                    order_status_str += "✅ CONFIRMADO - Pedido enviado a cocina\n"
+                elif self.call_state.items:
+                    order_status_str += "📋 LISTO PARA CONFIRMAR - Usa confirm_order() para enviar a cocina\n"
+                else:
+                    order_status_str += "⏳ EN PROCESO - Falta completar modificadores\n"
+                tool_history_str = "\nACCIONES RECIENTES:\n"
+                if self.call_state.recent_tool_calls:
+                    for call in self.call_state.recent_tool_calls[-5:]:
+                        tool_history_str += f"- {call['tool']}: {call['result']}\n"
+                else:
+                    tool_history_str += "Ninguna\n"
+                guidelines = ""
+
+                actions = b.PlanActions(
                     user_message=message,
                     state=state_obj,
                     menu=menu_obj,
-                    restaurant_name=self.restaurant_config.get("name", "")
+                    restaurant_name=self.restaurant_config.get("name", ""),
+                    context=context_str,
+                    order_str=order_str,
+                    customer_str=customer_str,
+                    order_status_str=order_status_str,
+                    tool_history_str=tool_history_str,
+                    guidelines=guidelines,
                 )
+                # Convert typed actions into a uniform dispatch map
                 function_calls = []
-                for action in getattr(plan, "actions", []) or []:
-                    try:
-                        args = json.loads(getattr(action, "args_json", "{}") or "{}")
-                    except Exception:
-                        args = {}
-                    function_calls.append({
-                        "name": getattr(action, "name", ""),
-                        "args": args,
-                    })
+                for action in actions or []:
+                    # Each action has a discriminant field `tool_name`
+                    name = getattr(action, "tool_name", "")
+                    args = action.model_dump()
+                    args.pop("tool_name", None)
+                    function_calls.append({"name": name, "args": args})
             else:
                 # 1B: Call the Logic LLM (Gemini) with tool calling
                 logic_response = await self.gemini_client.aio.models.generate_content(
@@ -2862,7 +2891,9 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     ),
                 )
 
-                parts = logic_response.candidates[0].content.parts if self.with_logs else None
+            if self.with_logs:
+                parts = logic_response.candidates[0].content.parts
+
                 if parts:
                     parts_serialized = []
                     for part in parts:
@@ -2967,6 +2998,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             # 2A: Call the Talk LLM with the completed briefing
             if use_baml_available:
                 actions_serialized: List[TalkActionSummary] = []
+                actions_summary_lines: List[str] = []
                 for a in briefing.executed_actions:
                     try:
                         tool_args_json = json.dumps(a.tool_args, ensure_ascii=False)
@@ -2979,9 +3011,26 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                             tool_result=a.tool_result,
                         )
                     )
-                direct_instr = next((a.tool_result for a in briefing.executed_actions if a.tool_name == "provide_direct_response_instruction"), "")
+                    if a.tool_name == "provide_direct_response_instruction":
+                        actions_summary_lines.append(f"- Instrucción a seguir: {a.tool_args.get('instruction')}")
+                    else:
+                        actions_summary_lines.append(
+                            f"- Acción: {a.tool_name}({tool_args_json})\n  - Resultado: {a.tool_result}"
+                        )
+
+                # Recreate the original talk prompt payload to match content exactly
+                talk_system_prompt = self._build_talk_prompt()
+                conversation_history_json = json.dumps(self.call_state.conversation_log[-6:], indent=2, ensure_ascii=False)
+                actions_str = "\n".join(actions_summary_lines)
+                prompt_for_talk_llm = (
+                    f"{talk_system_prompt}\n\n"
+                    f"[HISTORIAL DE CONVERSACIÓN RECIENTE]\n{conversation_history_json}\n\n"
+                    f"[ACCIONES EJECUTADAS Y SUS RESULTADOS]\n{actions_str}\n\n"
+                    f"Basado en el historial y el resultado de las acciones, comunica al usuario las acciones y estado actual."
+                )
+
                 talk_input = TalkInput(
-                    instruction=direct_instr or None,
+                    instruction=prompt_for_talk_llm,
                     executed_actions=actions_serialized,
                     conversation_log=json.dumps(self.call_state.conversation_log, ensure_ascii=False),
                 )
