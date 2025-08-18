@@ -16,6 +16,19 @@ from google import genai
 from google.genai import types
 from google.genai.types import FunctionCallingConfigMode
 from .admin_portal import Log
+from app.baml_client.sync_client import b
+from app.baml_client.types import (
+    Menu,
+    ProposedOrder,
+    TalkInput,
+    TalkActionSummary,
+    ToolCall,
+    ActionPlan,
+    ProposedOrderItem,
+    ConversationState,
+)
+USE_BAML_FLAG = os.getenv("USE_BAML", "false").lower() == "true"
+use_baml_available = USE_BAML_FLAG
 
 from app.services.restaurant_manager import (
     get_restaurant_manager,
@@ -240,26 +253,25 @@ FORMATO REQUERIDO (solo JSON):
 Responde ÚNICAMENTE con el objeto JSON.
 """
         try:
-            print("[VALIDATION] 🕵️ Sending mapping prompt to Groq")
-            # response = await self.groq_client.chat.completions.create(
-            #     model="meta-llama/llama-4-maverick-17b-128e-instruct",
-            #     messages=[{"role": "user", "content": prompt}],
-            #     temperature=0.0,
-            # )
-            # result_text = response.choices[0].message.content.strip()
-            # result_text = result_text.replace("```json", "").replace("```", "").strip()
-            # return json.loads(result_text)
-            response = await self.gemini_client.aio.models.generate_content(
-                model=self.model_name,
-                contents=[types.Content(role="user", parts=[types.Part(text=prompt)])],
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.0
+            print("[VALIDATION] 🕵️ Sending mapping")
+            if use_baml_available:
+                proposed = b.MapOrderToIds(
+                    menu=Menu(raw_text=menu_str),
+                    order_text=order_str,
                 )
-            )
-            # The response text should be a valid JSON string
-            result_text = response.text
-            return json.loads(result_text)
+                return proposed.model_dump()
+            else:
+                response = await self.gemini_client.aio.models.generate_content(
+                    model=self.model_name,
+                    contents=[types.Content(role="user", parts=[types.Part(text=prompt)])],
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.0
+                    )
+                )
+                # The response text should be a valid JSON string
+                result_text = response.text
+                return json.loads(result_text)
         except Exception as e:
             print(f"[VALIDATION ERROR] 🕵️ LLM mapping failed: {e}")
             return None
@@ -434,66 +446,121 @@ def fuzzy_match_menu_item(
     spoken: str, menu_data: Dict[str, Any]
 ) -> Optional[Tuple[str, str, float]]:
     """
-    Find the best fuzzy match for a spoken item name in the menu.
+    BAML-backed fuzzy match for a spoken item name in the menu.
     Returns: Tuple of (item_id, item_name, price) if found, None otherwise
     """
-    all_items = []
-    for category in menu_data.get("categories", []):
-        for item in category.get("items", []):
-            all_items.append((item["name"], item["id"], item["price"]))
+    if not use_baml_available:
+        # Fallback simple exact scan
+        all_items = []
+        for category in menu_data.get("categories", []):
+            for item in category.get("items", []):
+                all_items.append((item["name"], item["id"], item["price"]))
 
-    if not all_items:
+        if not all_items:
+            return None
+        item_names = [item[0].lower() for item in all_items]
+        result = process.extractOne(spoken.lower(), item_names, score_cutoff=70)
+        if result:
+            matched_name, confidence_score, index = result
+            for item_name, item_id, price in all_items:
+                if item_name.lower() == matched_name:
+                    return (item_id, item_name, price)
         return None
 
-    item_names = [item[0].lower() for item in all_items]
-    result = process.extractOne(spoken.lower(), item_names, score_cutoff=70)
+    # Build a compact text menu for matching context
+    lines: List[str] = []
+    for category in menu_data.get("categories", []):
+        for item in category.get("items", []):
+            lines.append(f"{item['id']} | {item['name']} | {item.get('price', 0)}")
+    menu_text = "\n".join(lines)
 
-    if result:
-        matched_name, confidence_score, index = result
-        for item_name, item_id, price in all_items:
-            if item_name.lower() == matched_name:
-                return (item_id, item_name, price)
-
+    # Reuse MapOrderToIds to align with typed outputs: provide a crafted order_text
+    # so the LLM returns a ProposedOrder with one best item when possible.
+    order_text = f"Sugerir el ID exacto para: {spoken} (si hay coincidencia)"
+    proposed = b.MapOrderToIds(menu=Menu(raw_text=menu_text), order_text=order_text)
+    if proposed and proposed.items:
+        first = proposed.items[0]
+        # Find the referenced item details to get price and name
+        for category in menu_data.get("categories", []):
+            for it in category.get("items", []):
+                if it["id"] == first.item_id:
+                    return (it["id"], it["name"], it.get("price", 0.0))
     return None
 
 
 def find_best_match(description: str, items: List[OrderItem]) -> Optional[OrderItem]:
     """
-    Find the best matching OrderItem based on natural language description.
+    BAML-backed best match for an in-cart OrderItem based on a free-text description.
     """
     if not items:
         return None
+    if not use_baml_available:
+        # First try to match just against item names
+        item_names = [item.name for item in items]
+        result = process.extractOne(
+            description.lower(), [name.lower() for name in item_names], score_cutoff=60
+        )
 
-    # First try to match just against item names
-    item_names = [item.name for item in items]
-    result = process.extractOne(
-        description.lower(), [name.lower() for name in item_names], score_cutoff=60
-    )
+        if result:
+            matched_name, confidence_score, index = result
+            return items[index]
 
-    if result:
-        matched_name, confidence_score, index = result
-        return items[index]
+        # If no good match on names, try with full descriptions
+        descriptions = [f"{item.name} {item.description}" for item in items]
+        result = process.extractOne(description.lower(), descriptions, score_cutoff=50)
 
-    # If no good match on names, try with full descriptions
-    descriptions = [f"{item.name} {item.description}" for item in items]
-    result = process.extractOne(description.lower(), descriptions, score_cutoff=50)
-
-    if result:
-        matched_desc, confidence_score, index = result
-        return items[index]
-
+    if use_baml_available:
+        # Provide only the items currently in cart as the searchable universe
+        lines: List[str] = []
+        for it in items:
+            lines.append(f"{it.item_id} | {it.name} | {it.description}")
+        menu_text = "\n".join(lines)
+        order_text = f"Selecciona el ID del ítem que corresponde a: {description}"
+        try:
+            proposed = b.MapOrderToIds(menu=Menu(raw_text=menu_text), order_text=order_text)
+            if proposed and proposed.items:
+                chosen_id = proposed.items[0].item_id
+                for it in items:
+                    if it.item_id == chosen_id:
+                        return it
+        except Exception:
+            pass
+        return None
     return None
 
 
 def suggest_similar_items(spoken: str, menu_data: Dict[str, Any]) -> List[str]:
-    """Suggest similar menu items if an exact match isn't found."""
-    all_items = []
+    """Suggest similar menu items using BAML for robust matching."""
+    if not use_baml_available:
+        all_items = []
+        for category in menu_data.get("categories", []):
+            for item in category.get("items", []):
+                all_items.append((item["name"], item["id"]))
+        item_names = [item[0].lower() for item in all_items]
+        results = process.extract(spoken.lower(), item_names, score_cutoff=40, limit=3)
+        if results:
+            return [result[0] for result in results]
+        return []
+
+    lines: List[str] = []
     for category in menu_data.get("categories", []):
         for item in category.get("items", []):
-            all_items.append(item["name"])
+            lines.append(f"{item['id']} | {item['name']}")
+    menu_text = "\n".join(lines)
 
-    results = process.extract(spoken.lower(), all_items, limit=3, score_cutoff=40)
-    return [result[0] for result in results]
+    # Ask for multiple candidates; the BAML function will still return ProposedOrder.
+    order_text = f"Sugerir hasta 3 IDs más cercanos a: {spoken}"
+    proposed = b.MapOrderToIds(menu=Menu(raw_text=menu_text), order_text=order_text)
+    names: List[str] = []
+    if proposed and proposed.items:
+        for item in proposed.items[:3]:
+            # resolve names from menu
+            for category in menu_data.get("categories", []):
+                for it in category.get("items", []):
+                    if it["id"] == item.item_id:
+                        names.append(it["name"])
+                        break
+    return names
 
 
 class WhatsAppAgent:
@@ -1437,17 +1504,30 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
         async with self.call_state._lock:
             base_item = self.validator.item_lookup.get(item_id)
             if not base_item:
-                # Try fuzzy matching to suggest similar items
-                from rapidfuzz import process
-                all_item_ids = list(self.validator.item_lookup.keys())
-                result = process.extractOne(item_id, all_item_ids, score_cutoff=60)
-                
-                if result:
-                    suggested_id, score, _ = result
-                    suggested_name = self.validator.item_lookup[suggested_id]["name"]
-                    return f"Error: No encontré el producto con ID '{item_id}'. ¿Quisiste decir '{suggested_id}' ({suggested_name})?"
-                else:
-                    return f"Error: No se pudo encontrar el producto con ID '{item_id}'."
+                # Try BAML-based suggestion for item IDs
+                try:
+                    lines: List[str] = []
+                    for category in self.menu_data.get("categories", []):
+                        for it in category.get("items", []):
+                            lines.append(f"{it['id']} | {it['name']}")
+                    menu_text = "\n".join(lines)
+                    order_text = f"Sugerir el ID exacto para: {item_id}"
+                    proposed = b.MapOrderToIds(menu=Menu(raw_text=menu_text), order_text=order_text)
+                    if proposed and proposed.items:
+                        suggested_id = proposed.items[0].item_id
+                        suggested_name = None
+                        for category in self.menu_data.get("categories", []):
+                            for it in category.get("items", []):
+                                if it["id"] == suggested_id:
+                                    suggested_name = it["name"]
+                                    break
+                            if suggested_name:
+                                break
+                        if suggested_id and suggested_name:
+                            return f"Error: No encontré el producto con ID '{item_id}'. ¿Quisiste decir '{suggested_id}' ({suggested_name})?"
+                except Exception:
+                    pass
+                return f"Error: No se pudo encontrar el producto con ID '{item_id}'."
 
             # Find the category of the item to check for default modifiers
             item_category = None
@@ -1703,85 +1783,26 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             for modifier_id in modifier_ids:
                 modifier_data = all_modifiers_map.get(modifier_id)
                 if not modifier_data:
-                    # Try context-aware fuzzy matching - first pending groups, then all groups
-                    from rapidfuzz import process
-                    
-                    # Get modifiers from current pending groups (high priority)
-                    pending_group_modifiers = {}
-                    for pending_group in target_item.missing_modifiers:
-                        group_id = pending_group["id"]
+                    # BAML-backed suggestion for modifier IDs
+                    try:
+                        lines: List[str] = []
                         for group in self.menu_data.get("modifier_groups", []):
-                            if group["id"] == group_id:
-                                for mod_item in group.get("items", []):
-                                    pending_group_modifiers[mod_item["id"]] = {
-                                        "name": mod_item["name"],
-                                        "group": group["name"],
-                                        "priority": "pending"
-                                    }
-                                break
-                    
-                    # Also get all available modifiers (lower priority) 
-                    all_group_modifiers = {}
-                    for group in self.menu_data.get("modifier_groups", []):
-                        for mod_item in group.get("items", []):
-                            if mod_item["id"] not in pending_group_modifiers:  # Don't duplicate
-                                all_group_modifiers[mod_item["id"]] = {
-                                    "name": mod_item["name"],
-                                    "group": group["name"],
-                                    "priority": "available"
-                                }
-                    
-                    # Try fuzzy matching - prioritize pending groups, fallback to all groups
-                    search_candidates = {}
-                    
-                    # First add pending group modifiers (higher priority)
-                    for mod_id, mod_info in pending_group_modifiers.items():
-                        search_candidates[mod_id] = mod_id  # ID -> ID
-                        search_candidates[mod_info['name'].lower()] = mod_id  # Name -> ID
-                    
-                    # Then add all other modifiers (lower priority)
-                    for mod_id, mod_info in all_group_modifiers.items():
-                        search_candidates[mod_id] = mod_id  # ID -> ID
-                        search_candidates[mod_info['name'].lower()] = mod_id  # Name -> ID
-                    
-                    if search_candidates:
-                        # Try matching with lower threshold for accents/tildes
-                        search_keys = list(search_candidates.keys())
-                        result = process.extractOne(modifier_id.lower(), search_keys, score_cutoff=70)
-                        
-                        if result:
-                            matched_key, score, _ = result
-                            suggested_id = search_candidates[matched_key]
-                            
-                            # Determine which group the suggestion came from
-                            suggested_info = None
-                            if suggested_id in pending_group_modifiers:
-                                suggested_info = pending_group_modifiers[suggested_id]
-                            elif suggested_id in all_group_modifiers:
-                                suggested_info = all_group_modifiers[suggested_id]
-                            
-                            # If we have a good match (score >= 85), auto-correct and continue
-                            if score >= 85:
-                                original_modifier_id = modifier_id
-                                modifier_id = suggested_id  # Use the corrected ID
-                                modifier_data = all_modifiers_map.get(modifier_id)
-                                priority_info = suggested_info['priority'] if suggested_info else "unknown"
-                                self._add_admin_portal_log({
-                                    "type": "system",
-                                    "title": "[Logic]: AUTO-CORRECTED",
-                                    "body": f"'{original_modifier_id}' → '{modifier_id}' (score: {score}, {priority_info})"
-                                })
-                                self._add_admin_portal_log({
-                                    "type": "system",
-                                    "title": "[Logic]: modifier_data",
-                                    "body": json.dumps(modifier_data)
-                                })
-
-                                print(f"🔧 AUTO-CORRECTED: '{original_modifier_id}' → '{modifier_id}' (score: {score}, {priority_info})")
-                            else:
-                                # Lower score, ask for confirmation
-                                if suggested_info:
-                                    return f"Error: El modificador '{modifier_id}' no existe. ¿Quisiste decir '{suggested_id}' ({suggested_info['name']}) de {suggested_info['group']}?"
+                            for mod_item in group.get("items", []):
+                                lines.append(f"{mod_item['id']} | {mod_item['name']} | {group['name']}")
+                        menu_text = "\n".join(lines)
+                        order_text = f"Sugerir el ID de modificador exacto para: {modifier_id}"
+                        suggested = b.MapOrderToIds(menu=Menu(raw_text=menu_text), order_text=order_text)
+                        if suggested and suggested.items:
+                            candidate = suggested.items[0].item_id
+                            modifier_id = candidate
+                            modifier_data = all_modifiers_map.get(modifier_id)
+                            self._add_admin_portal_log({
+                                "type": "system",
+                                "title": "[Logic]: AUTO-CORRECTED MODIFIER",
+                                "body": modifier_id
+                            })
+                    except Exception:
+                        pass
                     
                     if not modifier_data:
                         return f"Error: El modificador '{modifier_id}' no existe en las opciones pendientes."
@@ -2803,21 +2824,45 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
         })
 
         try:
-            # 1B: Call the Logic LLM
-            logic_response = await self.gemini_client.aio.models.generate_content(
-                model=self.model_name, # Use the powerful model for logic
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    tools=tools,
-                    tool_config=tool_config,
-                    system_instruction=logic_system_prompt,
-                    temperature=0.0
-                ),
-            )
+            if use_baml_available:
+                # Build minimal state/menu strings for BAML inputs (typed)
+                menu_snippet = self.validator._format_menu_for_validation()
+                has_missing = any((getattr(it, "missing_modifiers", []) for it in self.call_state.items))
+                state_obj = ConversationState(
+                    order_type=self.call_state.order_type or None,
+                    has_missing_required_fields=bool(has_missing),
+                )
+                menu_obj = Menu(raw_text=menu_snippet)
+                plan = b.PlanActions(
+                    user_message=message,
+                    state=state_obj,
+                    menu=menu_obj,
+                    restaurant_name=self.restaurant_config.get("name", "")
+                )
+                function_calls = []
+                for action in getattr(plan, "actions", []) or []:
+                    try:
+                        args = json.loads(getattr(action, "args_json", "{}") or "{}")
+                    except Exception:
+                        args = {}
+                    function_calls.append({
+                        "name": getattr(action, "name", ""),
+                        "args": args,
+                    })
+            else:
+                # 1B: Call the Logic LLM (Gemini) with tool calling
+                logic_response = await self.gemini_client.aio.models.generate_content(
+                    model=self.model_name, # Use the powerful model for logic
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        tools=tools,
+                        tool_config=tool_config,
+                        system_instruction=logic_system_prompt,
+                        temperature=0.0
+                    ),
+                )
 
-            if self.with_logs:
-                parts = logic_response.candidates[0].content.parts
-
+                parts = logic_response.candidates[0].content.parts if self.with_logs else None
                 if parts:
                     parts_serialized = []
                     for part in parts:
@@ -2835,7 +2880,8 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
 
             # 1C: Execute the tool calls returned by the Logic LLM
             briefing = TalkLLMInput()
-            function_calls = logic_response.candidates[0].content.parts
+            if not use_baml_available:
+                function_calls = logic_response.candidates[0].content.parts
             
             if not function_calls:
                  # This is a fallback in case the LLM violates instructions and doesn't call a tool
@@ -2866,11 +2912,17 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 }
 
                 for part in function_calls:
-                    if not part.function_call: continue
-
-                    fn_call = part.function_call
-                    tool_name = fn_call.name
-                    tool_args = dict(fn_call.args)
+                    if use_baml_available:
+                        tool_name = part.get("name")
+                        tool_args = part.get("args", {})
+                        if not tool_name:
+                            continue
+                    else:
+                        if not part.function_call:
+                            continue
+                        fn_call = part.function_call
+                        tool_name = fn_call.name
+                        tool_args = dict(fn_call.args)
 
                     print(f"🔧 EXECUTING TOOL | {tool_name} | Args: {tool_args}")
                     self._add_admin_portal_log({
@@ -2913,7 +2965,29 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             # =================================================================
             
             # 2A: Call the Talk LLM with the completed briefing
-            final_bot_response = await self._generate_natural_response(briefing, self.call_state.conversation_log)
+            if use_baml_available:
+                actions_serialized: List[TalkActionSummary] = []
+                for a in briefing.executed_actions:
+                    try:
+                        tool_args_json = json.dumps(a.tool_args, ensure_ascii=False)
+                    except Exception:
+                        tool_args_json = "{}"
+                    actions_serialized.append(
+                        TalkActionSummary(
+                            tool_name=a.tool_name,
+                            tool_args_json=tool_args_json,
+                            tool_result=a.tool_result,
+                        )
+                    )
+                direct_instr = next((a.tool_result for a in briefing.executed_actions if a.tool_name == "provide_direct_response_instruction"), "")
+                talk_input = TalkInput(
+                    instruction=direct_instr or None,
+                    executed_actions=actions_serialized,
+                    conversation_log=json.dumps(self.call_state.conversation_log, ensure_ascii=False),
+                )
+                final_bot_response = b.GenerateResponse(input=talk_input)
+            else:
+                final_bot_response = await self._generate_natural_response(briefing, self.call_state.conversation_log)
 
             # 2B: Log and return the final response
             self.call_state.conversation_log.append({"timestamp": datetime.now().isoformat(), "speaker": "assistant", "message": final_bot_response})
