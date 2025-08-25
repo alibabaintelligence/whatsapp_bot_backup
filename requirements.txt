@@ -17,3 +17,4 @@ aiohttp
 google-genai
 
 pytz
+baml-py==0.205.0

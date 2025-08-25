@@ -94,3 +94,5 @@ dmypy.json
 serviceAccountKey.json
 .DS_Store
 start.local.sh
+
+*baml_client

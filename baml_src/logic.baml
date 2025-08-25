@@ -40,8 +40,8 @@ EJEMPLOS DE INSTRUCCIONES CORRECTAS:
 ✅ CORRECTO CON PRÓXIMO PASO: "Item configured completely. Ask if user wants to add more items to cart."
 ❌ INCORRECTO: "Show the user our pizza menu."
 
-NUEVA FUNCIONALIDAD - MODIFICADORES OPCIONALES:
-Ahora puedes agregar items CON modificadores en la misma llamada si el cliente los especifica. Ejemplos:
+MODIFICADORES OPCIONALES:
+Puedes agregar items CON modificadores en la misma llamada si el cliente los especifica. Ejemplos:
 • Cliente: "quiero una pizza kriptonita con orilla de queso" → `add_item_to_order('kriptonita', modifier_ids=['orilla_mozarella'])`
 • Cliente: "dame una pizza planetaria con pepperoni y jamón" → `add_item_to_order('pizza_planetaria', modifier_ids=['pepperoni', 'jamon'])`
 • El sistema procesará automáticamente los modificadores válidos y reportará éxitos/fallos

@@ -2863,7 +2863,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     state=state_obj,
                     menu=menu_obj,
                     restaurant_name=self.restaurant_config.get("name", ""),
-                    context=context_str,
+                    context="",
                     order_str=order_str,
                     customer_str=customer_str,
                     order_status_str=order_status_str,
@@ -2878,6 +2878,12 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     args = action.model_dump()
                     args.pop("tool_name", None)
                     function_calls.append({"name": name, "args": args})
+                if self.with_logs:
+                    self._add_admin_portal_log({
+                        "type": "system",
+                        "title": "[Contents]: Gemini BAML logic parts",
+                        "body": json.dumps(function_calls)
+                    })
             else:
                 # 1B: Call the Logic LLM (Gemini) with tool calling
                 logic_response = await self.gemini_client.aio.models.generate_content(
@@ -2891,28 +2897,25 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     ),
                 )
 
-            if self.with_logs:
-                parts = logic_response.candidates[0].content.parts
-
-                if parts:
-                    parts_serialized = []
-                    for part in parts:
-                        serialized_part = serialize(part)
-                        serialized_part.pop("thought_signature", None)
-                        parts_serialized.append(serialized_part)
-
-                    parsed_parts = json.dumps(parts_serialized, ensure_ascii=False, indent=2)
-
-                    self._add_admin_portal_log({
-                        "type": "system",
-                        "title": "[Contents]: Gemini contents parts",
-                        "body": parsed_parts
-                    })
-
             # 1C: Execute the tool calls returned by the Logic LLM
             briefing = TalkLLMInput()
             if not use_baml_available:
                 function_calls = logic_response.candidates[0].content.parts
+                if self.with_logs:
+                    if function_calls:
+                        parts_serialized = []
+                        for part in function_calls:
+                            serialized_part = serialize(part)
+                            serialized_part.pop("thought_signature", None)
+                            parts_serialized.append(serialized_part)
+
+                        parsed_parts = json.dumps(parts_serialized, ensure_ascii=False, indent=2)
+
+                        self._add_admin_portal_log({
+                            "type": "system",
+                            "title": "[Contents]: Gemini contents parts",
+                            "body": parsed_parts
+                        })
             
             if not function_calls:
                  # This is a fallback in case the LLM violates instructions and doesn't call a tool
