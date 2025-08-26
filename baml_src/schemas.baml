@@ -98,3 +98,11 @@ class ProvideDirectResponseInstruction {
   tool_name "provide_direct_response_instruction"
   instruction string
 }
+
+class RequestOrderStatusUpdate {
+  tool_name "request_order_status_update"
+}
+
+class RequestOrderCancel {
+  tool_name "request_order_cancel"
+}
