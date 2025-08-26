@@ -405,6 +405,119 @@ async def process_message_status(status: dict, phone_number_id: str):
     # print(f"📊 Message {message_id} status: {status_type} for {recipient_id} at {restaurant_name}")
 
 
+@router.post("/orders/status")
+async def post_order_status(request: Request):
+    """Record an order status update for a given phone number/restaurant session.
+
+    Expected JSON body:
+    {
+      "phone_number_id": "<whatsapp business phone id>",
+      "phone_number": "<customer phone>",
+      "order_id": "<external order id>",
+      "new_status": "confirmed|to_cancel|rejected|accepted|pending",
+      "meta": { ... } // optional
+    }
+    """
+    try:
+        payload = await request.json()
+        phone_number_id: Optional[str] = payload.get("phone_number_id")
+        phone_number: Optional[str] = payload.get("phone_number")
+        order_id: Optional[str] = payload.get("order_id")
+        new_status: Optional[str] = payload.get("new_status")
+        meta = payload.get("meta", {})
+
+        if not phone_number_id or not phone_number or not order_id or not new_status:
+            raise HTTPException(status_code=400, detail="Missing required fields")
+
+        if not restaurant_manager.is_valid_phone_number_id(phone_number_id):
+            raise HTTPException(status_code=404, detail="Unknown restaurant phone_number_id")
+
+        # Ensure session exists and load agent/call_state
+        agent = await conversation_manager.get_or_create_session(phone_number, phone_number_id)
+        cs = agent.call_state
+
+        # Update order status context on the session
+        cs.last_order_id = order_id
+        cs.last_order_status = new_status
+        if not hasattr(cs, "order_status_history") or cs.order_status_history is None:
+            cs.order_status_history = []
+        cs.order_status_history.append({
+            "order_id": order_id,
+            "status": new_status,
+            "meta": meta,
+            "timestamp": time.time()
+        })
+
+        # Also log into conversation for context (system event)
+        cs.conversation_log.append({
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()),
+            "speaker": "system",
+            "message": f"[Order Status] {order_id}: {new_status}",
+        })
+
+        await conversation_manager.save_session(phone_number, phone_number_id, agent)
+
+        return {"status": "success", "recorded": True}
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@router.post("/conversations/outbound")
+async def post_outbound_message(request: Request):
+    """Record a message that an external system already sent to the user.
+
+    Expected JSON body:
+    {
+      "phone_number_id": "<whatsapp business phone id>",
+      "phone_number": "<customer phone>",
+      "message": "<text body>",
+      "purpose": "confirmation_sent|order_status_sent|notification|...",
+      "meta": { ... } // optional
+    }
+    """
+    try:
+        payload = await request.json()
+        phone_number_id: Optional[str] = payload.get("phone_number_id")
+        phone_number: Optional[str] = payload.get("phone_number")
+        message_text: Optional[str] = payload.get("message")
+        purpose: Optional[str] = payload.get("purpose")
+        meta = payload.get("meta", {})
+
+        if not phone_number_id or not phone_number or not message_text:
+            raise HTTPException(status_code=400, detail="Missing required fields")
+
+        if not restaurant_manager.is_valid_phone_number_id(phone_number_id):
+            raise HTTPException(status_code=404, detail="Unknown restaurant phone_number_id")
+
+        agent = await conversation_manager.get_or_create_session(phone_number, phone_number_id)
+        cs = agent.call_state
+
+        # Track in conversation context
+        cs.conversation_log.append({
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()),
+            "speaker": "external",
+            "message": message_text,
+            "purpose": purpose or "external_outbound"
+        })
+        if not hasattr(cs, "outbound_messages") or cs.outbound_messages is None:
+            cs.outbound_messages = []
+        cs.outbound_messages.append({
+            "message": message_text,
+            "purpose": purpose,
+            "meta": meta,
+            "timestamp": time.time()
+        })
+
+        await conversation_manager.save_session(phone_number, phone_number_id, agent)
+
+        return {"status": "success", "logged": True}
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
 @router.get("/metrics")
 async def get_webhook_metrics():
     """Get metrics for all restaurants"""
