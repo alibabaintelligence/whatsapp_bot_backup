@@ -2978,13 +2978,64 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
         try:
             if use_baml_available:
                 # Build minimal state/menu strings for BAML inputs (typed)
-                menu_snippet = self.validator._format_menu_for_validation()
+                #menu_snippet = self.validator._format_menu_for_validation()
+
+                menu_str = "MENÚ:\n"
+                for category in self.menu_data.get("categories", []):
+                    menu_str += f"\n**{category['name']}**:\n"
+                    items = category.get("items", [])
+                    if len(items) <= 8:  # Show all items if 8 or fewer
+                        for item in items:
+                            description = item.get('description', '')
+                            price = item.get('price', 0)
+
+                            # Check if the item has required modifier groups to determine if price is variable
+                            has_required_modifiers = False
+                            if "default_modifier_groups" in category:
+                                for group_id in category["default_modifier_groups"]:
+                                    for group in self.menu_data.get("modifier_groups", []):
+                                        if group["id"] == group_id and group.get("required", False):
+                                            has_required_modifiers = True
+                                            break
+                                    if has_required_modifiers:
+                                        break
+                            
+                            price_str = f"${price}"
+                            # Special handling for Estelares: Show prices by size from tamano modifiers
+                            if category['name'] == "ESTELARES" and price == 0:
+                                tamano_group = next((g for g in self.menu_data.get("modifier_groups", []) if g["id"] == "tamano"), None)
+                                if tamano_group:
+                                    size_prices = [f"{opt['name']} ${opt['price']}" for opt in tamano_group.get("items", [])]
+                                    price_str = f"({' / '.join(size_prices)})"
+                                else:
+                                    price_str = "(precio según tamaño)"
+                            if price == 0 and has_required_modifiers:
+                                # Find the first required modifier group to hint at what determines the price
+                                first_required_group_name = "opciones"
+                                if "default_modifier_groups" in category:
+                                    for group_id in category["default_modifier_groups"]:
+                                        for group in self.menu_data.get("modifier_groups", []):
+                                            if group["id"] == group_id and group.get("required", False):
+                                                first_required_group_name = group.get("name", "opciones").lower()
+                                                break
+                                        if first_required_group_name != "opciones":
+                                            break
+                                price_str = f"(precio según {first_required_group_name})"
+
+                            menu_str += f"- {item['name']} → ID:`{item['id']}` - {price_str} - {description}\n"
+                    else:  # Compact display for larger categories
+                        # Show first 6 items
+                        for item in items:
+                        # for item in items[:6]:
+                            description = item.get('description', '')
+                            menu_str += f"- {item['name']} → ID:`{item['id']}` - ${item['price']} - {description}\n"
+
                 has_missing = any((getattr(it, "missing_modifiers", []) for it in self.call_state.items))
                 state_obj = ConversationState(
                     order_type=self.call_state.order_type or None,
                     has_missing_required_fields=bool(has_missing),
                 )
-                menu_obj = Menu(raw_text=menu_snippet)
+                menu_obj = Menu(raw_text=menu_str)
                 # Build all dynamic sections your prompt expects
                 context_str = self._build_logic_prompt()
                 order_str = "\nORDEN ACTUAL:\n" + ("Vacía" if not self.call_state.items else "")
