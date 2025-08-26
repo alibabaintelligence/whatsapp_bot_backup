@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 import uuid
 import pytz
+import httpx
 
 from rapidfuzz import process
 
@@ -183,6 +184,11 @@ class CallState:
     # payment_method: Optional[str] = "cash"  # "cash", "card"
     order_total: Optional[float] = None
     order_confirmed_in_pos: bool = False  # Track if order was successfully sent to POS
+    # Extended session context for external systems
+    last_order_id: Optional[str] = None
+    last_order_status: Optional[str] = None  # confirmed | to_cancel | rejected | accepted | pending
+    order_status_history: List[Dict[str, Any]] = field(default_factory=list)
+    outbound_messages: List[Dict[str, Any]] = field(default_factory=list)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -895,6 +901,9 @@ UBICACIONES:
         for location in locations:
             guidelines += f"- {location['name']}: {location['address']}\n"
 
+        # Section 6: External conversation/context memory (placeholder)
+        past_context_snippet = self._fetch_past_conversation_context()
+
         # Combine all sections
         full_prompt = (
             instructions
@@ -904,9 +913,72 @@ UBICACIONES:
             + customer_str
             + order_status_str
             + tool_history_str
+            + ("\n\n[PAST CONTEXT]\n" + past_context_snippet if past_context_snippet else "")
             + guidelines
         )
         return full_prompt
+
+    def _fetch_past_conversation_context(self) -> str:
+        """Placeholder: fetches past messages/metadata for the current phone number.
+        In production this will call an external service similar to get_conversation_by_phone.
+        Returns a concise string that the Logic LLM can use as additional context.
+        """
+        # Try external ADMIN API first, then fallback to local log
+        try:
+            admin_endpoint = os.getenv("ADMIN_API_ENDPOINT")
+            admin_key = os.getenv("ADMIN_API_KEY")
+            customer_phone = (self.call_state.user_phone or "").strip()
+            if not admin_endpoint or not admin_key or not customer_phone:
+                raise RuntimeError("Missing admin endpoint/key or phone")
+
+            # Normalize business_id expected by external API
+            restaurant_id = (self.restaurant_config or {}).get("id", "")
+            # Map internal ids → external business ids
+            business_map = {
+                "rocket_pizza": "rocket-pizza-mty",
+                "todo_empanadas": "todo_empanadas",
+            }
+            business_id = business_map.get(restaurant_id, restaurant_id)
+            if not business_id:
+                raise RuntimeError("Missing business id")
+
+            # Digits-only phone
+            digits_phone = "".join([c for c in customer_phone if c.isdigit()])
+            if not digits_phone:
+                raise RuntimeError("Missing digits phone")
+
+            # Build URL and call
+            base = admin_endpoint.rstrip("/")
+            url = f"{base}/messages/my/{business_id}/{digits_phone}"
+            resp = httpx.post(url, json={"key": admin_key}, timeout=2.5)
+            if resp.status_code != 200:
+                raise RuntimeError(f"admin api {resp.status_code}")
+            data = resp.json()
+            messages = (
+                data.get("data", {}).get("messages", []) if isinstance(data, dict) else []
+            )
+            if not messages:
+                raise RuntimeError("no messages returned")
+
+            # Format compact transcript (latest first limited)
+            parts: List[str] = []
+            for m in messages[-20:]:
+                role = m.get("inception")
+                speaker = "assistant" if role == "ai" else "user"
+                text = m.get("text", "")
+                parts.append(f"{speaker}: {text}")
+            return "\n".join(parts)
+        except Exception:
+            try:
+                log = self.call_state.conversation_log[-8:]
+                if not log:
+                    return ""
+                parts = []
+                for m in log:
+                    parts.append(f"{m.get('speaker')}: {m.get('message')}")
+                return "\n".join(parts)
+            except Exception:
+                return ""
     
     def _build_order_summary_for_talk(self) -> str:
         """Builds a detailed order summary for Talk LLM context."""
@@ -1435,6 +1507,10 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             # "payment_status": self.call_state.payment_status,
             "order_total": self.call_state.order_total,
             "order_confirmed_in_pos": self.call_state.order_confirmed_in_pos,
+            "last_order_id": self.call_state.last_order_id,
+            "last_order_status": self.call_state.last_order_status,
+            "order_status_history": self.call_state.order_status_history,
+            "outbound_messages": self.call_state.outbound_messages,
             "conversation_log_count": len(self.call_state.conversation_log),
             "recent_tool_calls_count": len(self.call_state.recent_tool_calls),
         }
@@ -2549,6 +2625,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             self.call_state.delivery_distance_km = None
             self.call_state.delivery_fee = None
             self.call_state.formatted_address = None
+            # Keep last order metadata for status queries/cancellation of previous order
             # Keep user_name and user_phone for convenience
 
             if items_count > 0:
@@ -2559,6 +2636,62 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 result = "Orden reiniciada - no había productos"
                 self._record_tool_call("reset_order", result)
                 return "Order reset successfully. Cart is now empty."
+
+    async def request_order_status_update(self) -> str:
+        """Tool: ask backend for status of last order and record it in context.
+        This is a placeholder that would normally call an external service.
+        """
+        print("[TOOL] request_order_status_update")
+        async with self.call_state._lock:
+            if not self.call_state.last_order_id:
+                result = "No hay una orden previa registrada para consultar."
+                self._record_tool_call("request_order_status_update", result)
+                return result
+
+            # Placeholder: pretend we queried backend and got a status string
+            simulated_status = self.call_state.last_order_status or "pending"
+            self.call_state.order_status_history.append({
+                "order_id": self.call_state.last_order_id,
+                "status": simulated_status,
+                "timestamp": datetime.now().isoformat()
+            })
+
+            # Also log into conversation for context
+            self.call_state.conversation_log.append({
+                "timestamp": datetime.now().isoformat(),
+                "speaker": "system",
+                "message": f"[Order Status Check] {self.call_state.last_order_id}: {simulated_status}"
+            })
+
+            result = f"Estado actual de tu orden {self.call_state.last_order_id}: {simulated_status}."
+            self._record_tool_call("request_order_status_update", result)
+            return result
+
+    async def request_order_cancel(self) -> str:
+        """Tool: request cancel of last order and record in context (placeholder)."""
+        print("[TOOL] request_order_cancel")
+        async with self.call_state._lock:
+            if not self.call_state.last_order_id:
+                result = "No hay una orden previa registrada para cancelar."
+                self._record_tool_call("request_order_cancel", result)
+                return result
+
+            # Placeholder: simulate cancellation success
+            self.call_state.last_order_status = "to_cancel"
+            self.call_state.order_status_history.append({
+                "order_id": self.call_state.last_order_id,
+                "status": "to_cancel",
+                "timestamp": datetime.now().isoformat()
+            })
+            self.call_state.conversation_log.append({
+                "timestamp": datetime.now().isoformat(),
+                "speaker": "system",
+                "message": f"[Order Cancellation Requested] {self.call_state.last_order_id}"
+            })
+
+            result = f"Cancelación solicitada para la orden {self.call_state.last_order_id}."
+            self._record_tool_call("request_order_cancel", result)
+            return result
 
     async def finalize_order(self, validated_order: dict) -> str:
         """
@@ -2580,8 +2713,16 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 order_id = pos_result.get("order_id")
                 tracking_url = pos_result.get("tracking_url")
 
-                # Mark order as confirmed in POS
+                # Mark order as confirmed in POS and store ID for future status/cancel tools
                 self.call_state.order_confirmed_in_pos = True
+                self.call_state.last_order_id = order_id
+                self.call_state.last_order_status = "confirmed"
+                if hasattr(self.call_state, "order_status_history"):
+                    self.call_state.order_status_history.append({
+                        "order_id": order_id,
+                        "status": "confirmed",
+                        "timestamp": datetime.now().isoformat()
+                    })
 
                 # Clear the order state after a successful submission
                 self.call_state.items.clear()
@@ -2622,8 +2763,8 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
 
         # Check if the restaurant is open
         is_open, hours_str = is_restaurant_open(self.restaurant_config)
-        if not is_open:
-            return f"Hola 😊 Por ahora {self.restaurant_config['name']} está cerrado. Nuestro horario de atención es:\n\n{hours_str}"
+        #if not is_open:
+        #    return f"Hola 😊 Por ahora {self.restaurant_config['name']} está cerrado. Nuestro horario de atención es:\n\n{hours_str}"
 
         # =================================================================
         # STAGE 1: LOGIC & ACTION
@@ -2653,6 +2794,16 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     },
                     "required": ["item_id"],
                 }
+            ),
+            types.FunctionDeclaration(
+                name="request_order_status_update",
+                description="Solicitar al backend/POS el estado de la última orden del usuario y registrar el resultado en el contexto. No envía mensajes por sí mismo.",
+                parameters={"type": "object", "properties": {}}
+            ),
+            types.FunctionDeclaration(
+                name="request_order_cancel",
+                description="Solicitar la cancelación de la última orden del usuario en el backend/POS y registrar el resultado. No envía mensajes por sí mismo.",
+                parameters={"type": "object", "properties": {}}
             ),
             types.FunctionDeclaration(
                 name="add_modifier_to_item",
@@ -2857,6 +3008,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 else:
                     tool_history_str += "Ninguna\n"
                 guidelines = ""
+                past_context_str = self._fetch_past_conversation_context()
 
                 actions = b.PlanActions(
                     user_message=message,
@@ -2867,6 +3019,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     order_str=order_str,
                     customer_str=customer_str,
                     order_status_str=order_status_str,
+                    past_context_str=past_context_str,
                     tool_history_str=tool_history_str,
                     guidelines=guidelines,
                 )
@@ -2943,6 +3096,8 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     "process_location_coordinates": self.process_location_coordinates,
                     "confirm_order": self.confirm_order,
                     "reset_order": self.reset_order,
+                    "request_order_status_update": self.request_order_status_update,
+                    "request_order_cancel": self.request_order_cancel,
                 }
 
                 for part in function_calls:
@@ -3213,6 +3368,10 @@ class MultiRestaurantConversationManager:
             # "payment_method": call_state.payment_method,
             "order_total": call_state.order_total,
             "order_confirmed_in_pos": call_state.order_confirmed_in_pos,
+            "last_order_id": call_state.last_order_id,
+            "last_order_status": call_state.last_order_status,
+            "order_status_history": call_state.order_status_history,
+            "outbound_messages": call_state.outbound_messages,
         }
 
     def _deserialize_call_state(self, data: Dict[str, Any]) -> CallState:
@@ -3263,6 +3422,12 @@ class MultiRestaurantConversationManager:
                     missing_modifiers=item_data.get("missing_modifiers", []),
                 )
             )
+
+        # Extended fields recovery (safe defaults)
+        call_state.last_order_id = data.get("last_order_id")
+        call_state.last_order_status = data.get("last_order_status")
+        call_state.order_status_history = data.get("order_status_history", [])
+        call_state.outbound_messages = data.get("outbound_messages", [])
 
         return call_state
 
