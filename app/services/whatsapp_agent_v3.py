@@ -903,6 +903,7 @@ UBICACIONES:
 
         # Section 6: External conversation/context memory (placeholder)
         past_context_snippet = self._fetch_past_conversation_context()
+        past_orders_snippet = self._fetch_past_orders()
 
         # Combine all sections
         full_prompt = (
@@ -914,6 +915,7 @@ UBICACIONES:
             + order_status_str
             + tool_history_str
             + ("\n\n[PAST CONTEXT]\n" + past_context_snippet if past_context_snippet else "")
+            + ("\n\n[PAST ORDERS]\n" + past_orders_snippet if past_orders_snippet else "")
             + guidelines
         )
         return full_prompt
@@ -980,6 +982,59 @@ UBICACIONES:
             except Exception:
                 return ""
     
+    def _fetch_past_orders(self) -> str:
+        """Fetches past orders for the current phone/business from the Admin API.
+        Returns a concise string summary for the Logic LLM.
+        """
+        try:
+            admin_endpoint = os.getenv("ADMIN_API_ENDPOINT")
+            admin_key = os.getenv("ADMIN_API_KEY")
+            customer_phone = (self.call_state.user_phone or "").strip()
+            if not admin_endpoint or not admin_key or not customer_phone:
+                raise RuntimeError("Missing admin endpoint/key or phone")
+
+            restaurant_id = (self.restaurant_config or {}).get("id", "")
+            business_map = {
+                "rocket_pizza": "rocket-pizza-mty",
+                "todo_empanadas": "todo_empanadas",
+            }
+            business_id = business_map.get(restaurant_id, restaurant_id)
+            if not business_id:
+                raise RuntimeError("Missing business id")
+
+            digits_phone = "".join([c for c in customer_phone if c.isdigit()])
+            if not digits_phone:
+                raise RuntimeError("Missing digits phone")
+
+            base = admin_endpoint.rstrip("/")
+            url = f"{base}/orders/{business_id}/{digits_phone}"
+            # Using GET with key query param similar to messages endpoint auth
+            resp = httpx.get(url, params={"key": admin_key}, timeout=2.5)
+            if resp.status_code != 200:
+                raise RuntimeError(f"admin api {resp.status_code}")
+            data = resp.json()
+            orders = []
+            if isinstance(data, dict):
+                payload = data.get("data", data)
+                if isinstance(payload, dict) and isinstance(payload.get("orders"), list):
+                    orders = payload.get("orders", [])
+                elif isinstance(payload, list):
+                    orders = payload
+            elif isinstance(data, list):
+                orders = data
+
+            if not orders:
+                return ""
+
+            lines: List[str] = ["[PAST ORDERS] Últimas órdenes:"]
+            for o in orders[:10]:
+                date = o.get("cat")
+                oid = o.get("uid") or o.get("external_id")
+                status = o.get("status", "unknown")
+                lines.append(f"- {date} | id:{oid} | status:{status}")
+            return "\n".join(lines)
+        except Exception:
+            return ""
     def _build_order_summary_for_talk(self) -> str:
         """Builds a detailed order summary for Talk LLM context."""
         summary = "\nESTADO ACTUAL DEL PEDIDO:\n"
@@ -3060,6 +3115,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     tool_history_str += "Ninguna\n"
                 guidelines = ""
                 past_context_str = self._fetch_past_conversation_context()
+                past_orders_str = self._fetch_past_orders()
 
                 actions = b.PlanActions(
                     user_message=message,
@@ -3071,6 +3127,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     customer_str=customer_str,
                     order_status_str=order_status_str,
                     past_context_str=past_context_str,
+                    past_orders_str=past_orders_str,
                     tool_history_str=tool_history_str,
                     guidelines=guidelines,
                 )

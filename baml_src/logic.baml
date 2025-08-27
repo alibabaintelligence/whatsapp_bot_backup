@@ -8,6 +8,7 @@ function PlanActions(
   customer_str: string,
   order_status_str: string,
   past_context_str: string,
+  past_orders_str: string,
   tool_history_str: string,
   guidelines: string
 ) -> (AddItemToOrder | AddModifierToItem | RemoveModifierFromItem | RemoveItemFromOrder | UpdateCustomerInfo | ConfirmSuggestedAddress | ProcessLocationCoordinates | ConfirmOrder | ResetOrder | ProvideDirectResponseInstruction | RequestOrderStatusUpdate | RequestOrderCancel)[] {
@@ -70,6 +71,7 @@ Y SIEMPRE SÉ BIEN EXPLÍCITO CON TU RESPUESTA Y LO QUE HICISTE, PARA QUE TALK L
 {{customer_str}}
 {{order_status_str}}
 [PAST CONTEXT]: {{past_context_str}}
+{{past_orders_str}}
 {{tool_history_str}}
 {{guidelines}}
 
