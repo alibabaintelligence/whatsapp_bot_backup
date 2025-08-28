@@ -2723,7 +2723,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             return result
 
     async def request_order_cancel(self) -> str:
-        """Tool: request cancel of last order and record in context (placeholder)."""
+        """Tool: request cancel of last order and record in context (real backend call)."""
         print("[TOOL] request_order_cancel")
         async with self.call_state._lock:
             if not self.call_state.last_order_id:
@@ -2731,22 +2731,67 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 self._record_tool_call("request_order_cancel", result)
                 return result
 
-            # Placeholder: simulate cancellation success
-            self.call_state.last_order_status = "to_cancel"
-            self.call_state.order_status_history.append({
-                "order_id": self.call_state.last_order_id,
-                "status": "to_cancel",
-                "timestamp": datetime.now().isoformat()
-            })
-            self.call_state.conversation_log.append({
-                "timestamp": datetime.now().isoformat(),
-                "speaker": "system",
-                "message": f"[Order Cancellation Requested] {self.call_state.last_order_id}"
-            })
+            # Base URL for orders backend (same base used for crear órdenes)
+            base_url = (
+                os.getenv("WANSOFT_BACKEND_URL")
+                or os.getenv("ORDERS_BACKEND_URL")
+                or os.getenv("ORDER_BACKEND_URL")
+                or os.getenv("WHATSAPP_BACKEND_URL")
+            )
 
-            result = f"Cancelación solicitada para la orden {self.call_state.last_order_id}."
-            self._record_tool_call("request_order_cancel", result)
-            return result
+            if not base_url:
+                result = "Error: No hay endpoint configurado para cancelar órdenes (WANSOFT_BACKEND_URL)."
+                self._record_tool_call("request_order_cancel", result)
+                return result
+
+            url = f"{base_url.rstrip('/')}/cancelar-orden-wansoft"
+            payload = {"order_id": self.call_state.last_order_id}
+
+            try:
+                async with httpx.AsyncClient() as client:
+                    resp = await client.post(url, json=payload, timeout=15.0)
+                    ok = 200 <= resp.status_code < 300
+                    # Best-effort parse
+                    status_text = None
+                    try:
+                        data = resp.json()
+                        if isinstance(data, dict):
+                            status_text = (
+                                data.get("status")
+                                or data.get("message")
+                                or data.get("detail")
+                            )
+                    except Exception:
+                        pass
+
+                    if ok:
+                        # Mark as cancel requested
+                        self.call_state.last_order_status = "to_cancel"
+                        self.call_state.order_status_history.append({
+                            "order_id": self.call_state.last_order_id,
+                            "status": "to_cancel",
+                            "timestamp": datetime.now().isoformat()
+                        })
+                        self.call_state.conversation_log.append({
+                            "timestamp": datetime.now().isoformat(),
+                            "speaker": "system",
+                            "message": f"[Order Cancellation Requested] {self.call_state.last_order_id}"
+                        })
+
+                        msg_detail = f" ({status_text})" if status_text else ""
+                        result = f"Cancelación solicitada para la orden {self.call_state.last_order_id}.{msg_detail}"
+                        self._record_tool_call("request_order_cancel", result)
+                        return result
+
+                    error_msg = status_text or f"HTTP {resp.status_code}"
+                    result = f"Error al solicitar cancelación: {error_msg}"
+                    self._record_tool_call("request_order_cancel", result)
+                    return result
+
+            except Exception as e:
+                result = f"Error técnico al cancelar: {e}"
+                self._record_tool_call("request_order_cancel", result)
+                return result
 
     async def finalize_order(self, validated_order: dict) -> str:
         """
