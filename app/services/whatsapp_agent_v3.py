@@ -2745,7 +2745,13 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 return result
 
             url = f"{base_url.rstrip('/')}/cancelar-orden-wansoft"
-            payload = {"order_id": self.call_state.last_order_id}
+            business_id = os.getenv("WANSOFT_BUSINESS_ID")
+            payload = {
+                "business_id": business_id,
+                "order_id": self.call_state.last_order_id,
+                "customer_phone": self.call_state.user_phone or "",
+                "send_whatsapp": False,
+            }
 
             try:
                 async with httpx.AsyncClient() as client:
@@ -2804,10 +2810,19 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             return "Failure: Not enough information to finalize the order."
 
         try:
-            # Call the real POS API function
-            pos_result = await send_order_to_pos(
-                validated_order=validated_order, call_state=self.call_state
-            )
+            # If restaurant is Todo Empanadas, use Wansoft endpoint with new payload
+            try:
+                restaurant_id = (self.restaurant_config or {}).get("id")
+            except Exception:
+                restaurant_id = None
+
+            if restaurant_id == "todo_empanadas":
+                pos_result = await self._send_order_to_wansoft(validated_order)
+            else:
+                # Call the real POS API function
+                pos_result = await send_order_to_pos(
+                    validated_order=validated_order, call_state=self.call_state
+                )
 
             if pos_result.get("success"):
                 order_id = pos_result.get("order_id")
@@ -2851,6 +2866,86 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
         except Exception as e:
             print(f"[ORDER FINALIZATION ERROR] {e}")
             return "Failure: An unexpected technical problem occurred while finalizing your order."
+
+    def _map_order_type_code(self) -> str:
+        try:
+            t = (self.call_state.order_type or "").lower()
+            if t == "pickup":
+                return "1"
+            if t == "delivery":
+                return "2"
+            return "0"
+        except Exception:
+            return "0"
+
+    async def _send_order_to_wansoft(self, validated_order: Dict[str, Any]) -> Dict[str, Any]:
+        base_url = (
+            os.getenv("WANSOFT_BACKEND_URL")
+            or os.getenv("ORDERS_BACKEND_URL")
+            or os.getenv("ORDER_BACKEND_URL")
+            or os.getenv("WHATSAPP_BACKEND_URL")
+        )
+        if not base_url:
+            return {"success": False, "error": "WANSOFT_BACKEND_URL not set"}
+
+        business_id = os.getenv("WANSOFT_BUSINESS_ID")
+
+        # Build agent_order
+        items_payload: List[Dict[str, Any]] = []
+        subtotal_calc = 0.0
+        for it in validated_order.get("items", []) or []:
+            price = float(it.get("price", 0.0) or 0.0)
+            subtotal_calc += price
+            items_payload.append({
+                "item_id": it.get("item_id"),
+                "quantity": int(it.get("quantity", 1) or 1),
+                "price": price,
+                "combo_components": []  # not using combo decomposition in this agent (yet)
+            })
+
+        order_type_code = self._map_order_type_code()
+        shipping_charge = float(self.call_state.delivery_fee or 0.0)
+
+        agent_order: Dict[str, Any] = {
+            "order_type": order_type_code,
+            "notes": "",
+            "shipping_charge": shipping_charge,
+            "items": items_payload,
+            "summary": {
+                "subtotal": subtotal_calc,
+                "total": float(validated_order.get("total", subtotal_calc) or subtotal_calc),
+            },
+            "customer": {
+                "name": self.call_state.user_name or "",
+                "phone": (self.call_state.user_phone or ""),
+            },
+        }
+
+        payload: Dict[str, Any] = {
+            "business_id": business_id,
+            "send_whatsapp": False,
+            "agent_order": agent_order,
+        }
+
+        url = f"{base_url.rstrip('/')}/crear-orden-wansoft"
+        try:
+            async with httpx.AsyncClient() as client:
+                resp = await client.post(url, json=payload, timeout=20.0)
+                ok = 200 <= resp.status_code < 300
+                data = None
+                try:
+                    data = resp.json()
+                except Exception:
+                    pass
+                if ok:
+                    # Try to extract order_id
+                    order_id = None
+                    if isinstance(data, dict):
+                        order_id = data.get("order_id") or data.get("id") or data.get("uid")
+                    return {"success": True, "order_id": order_id, "tracking_url": None}
+                return {"success": False, "error": f"HTTP {resp.status_code} - {data}"}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
 
     async def process_message(self, message: str) -> str:
         """
