@@ -1,5 +1,9 @@
+
+import json as _json
 from app.routes import webhook_v3
+from app.services.restaurant_manager import get_restaurant_manager
 from fastapi import FastAPI, Request
+from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import os
@@ -97,6 +101,60 @@ async def handle_new_msg_from_frame_tool(request: Request):
         "logs": []
     }
 
+
+class UpdateMenuRequest(BaseModel):
+    key: str | None = None
+    menu_text: str
+    restaurant_id: str | None = None
+
+
+@app.post("/menu/update")
+async def update_menu(request: Request, body: UpdateMenuRequest):
+    """Update a restaurant's menu in-memory for active WhatsApp sessions.
+    Accepts a JSON string of the full menu and replaces the current stored menu.
+    """
+
+    expected_key = os.getenv("MENU_UPDATE_KEY")
+    if not expected_key or body.key != expected_key:
+        return JSONResponse(content={"msg": "Unauthorized", "data": None}, status_code=401)
+
+    # Identify target restaurant by restaurant_id
+    rm = get_restaurant_manager()
+    if not body.restaurant_id:
+        return JSONResponse(content={"msg": "restaurant_id is required", "data": None}, status_code=400)
+
+    restaurant = rm.get_restaurant_by_id(body.restaurant_id)
+    if not restaurant:
+        return JSONResponse(content={"msg": "Restaurant not found", "data": None}, status_code=404)
+
+    # Parse menu_text as JSON
+    try:
+        new_menu = _json.loads(body.menu_text)
+        if not isinstance(new_menu, dict):
+            raise ValueError("menu_text must be a JSON object")
+    except Exception as e:
+        return JSONResponse(content={"msg": f"Invalid menu_text: {e}", "data": None}, status_code=400)
+
+    # Update in-memory menu
+    restaurant["menu_data"] = new_menu
+
+    # Basic stats
+    categories = new_menu.get("categories", []) if isinstance(new_menu, dict) else []
+    items_count = 0
+    try:
+        items_count = sum(len(c.get("items", [])) for c in categories if isinstance(c, dict))
+    except Exception:
+        items_count = 0
+
+    return {
+        "msg": "OK",
+        "data": {
+            "restaurant_id": restaurant.get("id"),
+            "restaurant_name": restaurant.get("name"),
+            "items_count": items_count,
+            "timestamp": datetime.now().isoformat(),
+        },
+    }
 
 @app.get("/")
 async def root():
