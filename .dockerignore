@@ -1,0 +1,57 @@
+# Virtual environments (heaviest)
+venv/
+env/
+ENV/
+.venv/
+
+# Git (large)
+.git/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Test files
+test_*.py
+*_test.py
+
+# Scripts directory (contains executable files)
+scripts/
+
+# Shell scripts
+*.sh
+
+# Node modules
+node_modules/
+
+# Package files
+package.json
+package-lock.json
+
+# Hidden files and directories (potential permission issues)
+.DS_Store
+*~
+
+# Temporary files
+*.tmp
+*.temp
+*.swp
+*.swo
+
+# Windows specific
+desktop.ini
+
+# Documentation files (not needed in container)
+*.md

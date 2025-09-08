@@ -2,13 +2,16 @@
 import json as _json
 from app.routes import webhook_v3
 from app.services.restaurant_manager import get_restaurant_manager
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, HTTPException
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pathlib import Path
+from typing import Dict, Any
 import os
 from datetime import datetime
 from dotenv import load_dotenv
+from app.utils.parse_menu import transform_menu
 
 # Load environment variables
 load_dotenv()
@@ -114,10 +117,6 @@ async def update_menu(request: Request, body: UpdateMenuRequest):
     Accepts a JSON string of the full menu and replaces the current stored menu.
     """
 
-    expected_key = os.getenv("MENU_UPDATE_KEY")
-    if not expected_key or body.key != expected_key:
-        return JSONResponse(content={"msg": "Unauthorized", "data": None}, status_code=401)
-
     # Identify target restaurant by restaurant_id
     rm = get_restaurant_manager()
     if not body.restaurant_id:
@@ -155,6 +154,61 @@ async def update_menu(request: Request, body: UpdateMenuRequest):
             "timestamp": datetime.now().isoformat(),
         },
     }
+
+class MenuUpdate(BaseModel):
+    menu_data: Dict[str, Any]
+
+@app.post("/menu/todo_empanadas/update")
+async def parse_and_update_todo_empanadas_menu(menu_update: MenuUpdate):
+    """
+    Webhook endpoint to receive new menu data for Todo Empanadas, parse it, and update the menu JSON file.
+    """
+    try:
+        source_data = {"menu_data": menu_update.menu_data}
+
+        # Transform the menu data using the logic from parse_menu.py
+        transformed_data = transform_menu(source_data)
+
+        # Save the transformed data to todo_empanadas_menu.json
+        menu_file_path = Path("config/todo_empanadas_menu.json")
+        with open(menu_file_path, 'w', encoding='utf-8') as f:
+            _json.dump(transformed_data, f, indent=2, ensure_ascii=False)
+
+        print(f"[INFO] Todo Empanadas menu updated and parsed successfully via webhook.")
+        
+        # Also update the in-memory menu for the restaurant manager
+        rm = get_restaurant_manager()
+        restaurant = rm.get_restaurant_by_id("todo_empanadas")
+        if restaurant:
+            restaurant["menu_data"] = transformed_data
+            print(f"[INFO] In-memory menu for Todo Empanadas updated.")
+
+        return {
+            "status": "success",
+            "message": "Todo Empanadas menu updated, parsed and saved successfully",
+            "restaurant_name": transformed_data.get("restaurant_name"),
+        }
+        
+    except Exception as e:
+        print(f"Error updating menu via webhook: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to update menu: {str(e)}"
+        )
+
+@app.get("/menu/todo_empanadas")
+async def get_todo_empanadas_menu():
+    """Get the current Todo Empanadas menu data."""
+    try:
+        menu_file_path = Path("config/todo_empanadas_menu.json")
+        with open(menu_file_path, 'r', encoding='utf-8') as f:
+            menu_data = _json.load(f)
+        return menu_data
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Todo Empanadas menu data not found.")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to read menu data: {str(e)}")
+
 
 @app.get("/")
 async def root():

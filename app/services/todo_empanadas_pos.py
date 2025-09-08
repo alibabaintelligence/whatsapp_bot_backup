@@ -12,11 +12,12 @@ from pathlib import Path
 import uuid
 import asyncio
 import groq
+import re
 
 logger = logging.getLogger(__name__)
 
 # Todo Empanadas specific configuration
-WANSOFT_BACKEND_URL = os.getenv("WANSOFT_BACKEND_URL", "https://todoempanadas-wansoft.fly.dev/crear-orden-wansoft/")
+WANSOFT_BACKEND_URL = os.getenv("WANSOFT_BACKEND_URL", "https://todoempanadas-wansoft.fly.dev")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 
 
@@ -394,7 +395,7 @@ async def send_order_to_todo_empanadas(
                 logger.debug(f"Validated order payload: {json.dumps(validated_order, indent=2, ensure_ascii=False)}")
                 
                 response = await client.post(
-                    WANSOFT_BACKEND_URL,
+                    WANSOFT_BACKEND_URL + "/crear-orden-wansoft/",
                     json=validated_order,
                     timeout=30.0
                 )

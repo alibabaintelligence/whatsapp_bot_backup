@@ -1,5 +1,5 @@
 function MapOrderToIds(menu: Menu, order_text: string) -> ProposedOrder {
-  client GEMINI_PRO_2_5
+  client GEMINI_FLASH_2_5
   prompt #"
 Convierte un pedido de restaurante en lenguaje natural a formato JSON estructurado.
 

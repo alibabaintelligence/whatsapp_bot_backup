@@ -69,6 +69,39 @@ class RestaurantManager:
                         "modifiers": {}
                     }
     
+    def _save_restaurants(self):
+        """Save restaurant configuration back to JSON file"""
+        try:
+            # Create a copy of restaurants without menu_data (to avoid saving large menu data)
+            config_to_save = {"restaurants": {}}
+            
+            for phone_id, restaurant_config in self.restaurants.items():
+                config_to_save["restaurants"][phone_id] = restaurant_config.copy()
+                # Remove menu_data before saving to avoid bloating the config file
+                if "menu_data" in config_to_save["restaurants"][phone_id]:
+                    del config_to_save["restaurants"][phone_id]["menu_data"]
+            
+            # Save with atomic write
+            temp_path = f"{self.config_path}.tmp"
+            with open(temp_path, 'w', encoding='utf-8') as f:
+                json.dump(config_to_save, f, ensure_ascii=False, indent=2)
+            
+            # Atomic rename
+            import shutil
+            shutil.move(temp_path, self.config_path)
+            
+            logger.info(f"Restaurant configuration saved successfully")
+            
+        except Exception as e:
+            logger.error(f"Error saving restaurant configuration: {e}")
+            raise
+    
+    def reload_configuration(self):
+        """Reload configuration from file (useful after external changes)"""
+        self._load_configuration()
+        self._load_menus()
+        logger.info("Restaurant configuration reloaded")
+    
     def get_restaurant_by_phone_id(self, phone_number_id: str) -> Optional[Dict[str, Any]]:
         """Get restaurant configuration by phone number ID"""
         return self.restaurants.get(phone_number_id)

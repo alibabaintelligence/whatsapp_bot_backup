@@ -12,7 +12,7 @@ function PlanActions(
   tool_history_str: string,
   guidelines: string
 ) -> (AddItemToOrder | AddModifierToItem | RemoveModifierFromItem | RemoveItemFromOrder | UpdateCustomerInfo | ConfirmSuggestedAddress | ProcessLocationCoordinates | ConfirmOrder | ResetOrder | ProvideDirectResponseInstruction | RequestOrderStatusUpdate | RequestOrderCancel)[] {
-  client GEMINI_PRO_2_5
+  client GEMINI_FLASH_2_5
   prompt #"
 Eres el cerebro lógico de un sistema de pedidos de restaurante. Tu función es analizar el estado y el mensaje del usuario para decidir qué acciones tomar y qué instrucciones dar al agente de conversación.
 

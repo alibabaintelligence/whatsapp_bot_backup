@@ -28,6 +28,8 @@
         "saturday": {"open": "12:00", "close": "22:00"},
         "sunday": {"open": "12:00", "close": "22:00"}
       },
+      "agent_on_service": true,
+      "max_cancellation_minutes": 30,
       "promoted_emojis": ["🚀", "🍕", "👋", "😊", "📍", "💰", "👍", "🔥", "✨", "🎉"]
     },
     "569247016266969": {
@@ -58,6 +60,8 @@
         "saturday": {"open": "11:00", "close": "21:00"},
         "sunday": {"open": "11:00", "close": "21:00"}
       },
+      "agent_on_service": true,
+      "max_cancellation_minutes": 5,
       "promoted_emojis": ["🥟", "👋", "😊", "📍", "💰", "👍", "🔥", "✨", "🎉", "😋"]
     }
   }

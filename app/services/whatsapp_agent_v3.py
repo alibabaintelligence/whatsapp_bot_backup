@@ -28,7 +28,44 @@ from app.baml_client.types import (
     ProposedOrderItem,
     ConversationState,
 )
-USE_BAML_FLAG = os.getenv("USE_BAML", "false").lower() == "true"
+from app.services.todo_empanadas_pos import WANSOFT_BACKEND_URL
+
+# Configure BAML logging globally to prevent verbose prompts from appearing
+try:
+    # Try the BAML client config first
+    from baml_client.config import set_log_level, set_log_json_mode, set_log_max_chunk_length
+    set_log_level("WARN")
+    set_log_json_mode()
+    set_log_max_chunk_length()
+    print("✅ BAML logging configured via client config: WARN level, no JSON, max 1000 chars")
+    
+    # Also set environment variables as fallback
+    os.environ["BAML_LOG"] = "WARN"
+    os.environ["BAML_LOG_JSON_MODE"] = "true"
+    os.environ["BAML_LOG_MAX_CHUNK_LENGTH"] = "100"
+    print("✅ BAML environment variables set as fallback")
+    
+except ImportError:
+    try:
+        # Try direct baml_py import as fallback
+        from baml_py.logging import set_log_level as baml_set_log_level
+        baml_set_log_level("WARN")
+        print("✅ BAML logging configured via baml_py: WARN level")
+        
+        # Set environment variables
+        os.environ["BAML_LOG"] = "WARN"
+        os.environ["BAML_LOG_JSON_MODE"] = "true"
+        os.environ["BAML_LOG_MAX_CHUNK_LENGTH"] = "100"
+        print("✅ BAML environment variables set as fallback")
+        
+    except ImportError:
+        print("⚠️ BAML logging not available, using default logging")
+        # Set environment variables anyway as last resort
+        os.environ["BAML_LOG"] = "WARN"
+        os.environ["BAML_LOG_JSON_MODE"] = "true"
+        os.environ["BAML_LOG_MAX_CHUNK_LENGTH"] = "100"
+
+USE_BAML_FLAG = os.getenv("USE_BAML", "true").lower() == "true"
 use_baml_available = USE_BAML_FLAG
 
 from app.services.restaurant_manager import (
@@ -186,7 +223,7 @@ class CallState:
     order_confirmed_in_pos: bool = False  # Track if order was successfully sent to POS
     # Extended session context for external systems
     last_order_id: Optional[str] = None
-    last_order_status: Optional[str] = None  # confirmed | to_cancel | rejected | accepted | pending
+    last_order_status: Optional[str] = None  # accept | deny | ready | sent | delivered | cancelled
     order_status_history: List[Dict[str, Any]] = field(default_factory=list)
     outbound_messages: List[Dict[str, Any]] = field(default_factory=list)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -327,17 +364,18 @@ Responde ÚNICAMENTE con el objeto JSON.
             print(f"[VALIDATOR] Base price for {item_id}: ${item_unit_price}")
 
             # Add the price of each selected modifier
-            modifier_ids = item_proposal.get("modifiers", [])
-            for mod_id in modifier_ids:
-                modifier_data = all_modifiers_lookup.get(mod_id)
-                if modifier_data:
-                    modifier_price = modifier_data.get("price", 0)
-                    item_unit_price += modifier_price
-                    print(f"[VALIDATOR] Adding modifier {mod_id}: +${modifier_price} (total: ${item_unit_price})")
-                else:
-                    errors.append(
-                        f"El modificador '{mod_id}' no es válido para '{item_id}'."
-                    )
+            modifier_ids = item_proposal.get("modifiers") or []
+            if modifier_ids:  # Check if modifier_ids is not empty
+                for mod_id in modifier_ids:
+                    modifier_data = all_modifiers_lookup.get(mod_id)
+                    if modifier_data:
+                        modifier_price = modifier_data.get("price", 0)
+                        item_unit_price += modifier_price
+                        print(f"[VALIDATOR] Adding modifier {mod_id}: +${modifier_price} (total: ${item_unit_price})")
+                    else:
+                        errors.append(
+                            f"El modificador '{mod_id}' no es válido para '{item_id}'."
+                        )
 
             if errors:
                 continue  # Stop processing this item if errors were found
@@ -350,21 +388,22 @@ Responde ÚNICAMENTE con el objeto JSON.
             modifier_details = []
             modifiers_by_group = {}
             
-            for mod_id in modifier_ids:
-                # Find which group this modifier belongs to
-                for group in self.menu_data.get("modifier_groups", []):
-                    for mod_item in group.get("items", []):
-                        if mod_item["id"] == mod_id:
-                            group_name = group["name"]
-                            if group_name not in modifiers_by_group:
-                                modifiers_by_group[group_name] = []
-                            modifiers_by_group[group_name].append(mod_item["name"])
-                            modifier_details.append({
-                                "id": mod_id,
-                                "name": mod_item["name"],
-                                "category": group_name
-                            })
-                            break
+            if modifier_ids:  # Check if modifier_ids is not None
+                for mod_id in modifier_ids:
+                    # Find which group this modifier belongs to
+                    for group in self.menu_data.get("modifier_groups", []):
+                        for mod_item in group.get("items", []):
+                            if mod_item["id"] == mod_id:
+                                group_name = group["name"]
+                                if group_name not in modifiers_by_group:
+                                    modifiers_by_group[group_name] = []
+                                modifiers_by_group[group_name].append(mod_item["name"])
+                                modifier_details.append({
+                                    "id": mod_id,
+                                    "name": mod_item["name"],
+                                    "category": group_name
+                                })
+                                break
             
             # Build formatted description
             description_parts = []
@@ -574,13 +613,16 @@ class WhatsAppAgent:
     WhatsApp restaurant agent with dynamic instruction building for multiple restaurants.
     Preserves the intelligent patterns from the voice agent with multi-restaurant support.
     """
+    
+    # Configuration constants
+    TALK_LLM_MAX_CONVERSATION_MESSAGES = 15  # Limit conversation history for Talk LLM
 
     def __init__(
         self,
         phone_number_id: str,
         call_state: CallState,
         gemini_client: genai.Client,
-        model_name: str = "gemini-2.5-flash",
+        model_name: str = "gemini-2.5-flash-preview-05-20",
         # groq_client: AsyncGroq
     ):
         """Initialize the WhatsApp agent with restaurant-specific configuration."""
@@ -839,6 +881,11 @@ Y SIEMPRE SÉ BIEN EXPLÍCITO CON TU RESPUESTA Y LO QUE HICISTE, PARA QUE TALK L
             order_status_str += "📋 LISTO PARA CONFIRMAR - Usa confirm_order() para enviar a cocina\n"
         else:
             order_status_str += "⏳ EN PROCESO - Falta completar modificadores\n"
+        
+        # Add last order information for cancellation context
+        if self.call_state.last_order_id:
+            order_status_str += f"\nÚLTIMA ORDEN: {self.call_state.last_order_id} (Estado: {self.call_state.last_order_status})\n"
+            order_status_str += "⚠️ IMPORTANTE: Si usuario quiere cancelar, usa request_order_cancel()\n"
 
         guidelines = f"""
 REGLAS IMPORTANTES:
@@ -894,6 +941,12 @@ Cuando el usuario pregunte sobre el pedido ("está confirmado?", "qué falta?", 
 • "Display current cart with total and explain how to complete order"
 NO necesitas listar nada del estado del pedido, el Talk LLM ya los tiene en su contexto.
 SIEMPRE incluye el próximo paso en tu instrucción.
+
+CANCELACIÓN DE ÓRDENES:
+• Si el usuario quiere cancelar una orden Y hay `last_order_id` en el estado → USA `request_order_cancel()`
+• Si el usuario quiere cancelar una orden PERO NO hay `last_order_id` → usa `provide_direct_response_instruction` con "Inform user there is no previous order to cancel. Ask if they want to start a new order."
+• NUNCA uses `provide_direct_response_instruction` para cancelación cuando existe `last_order_id` - SIEMPRE usa `request_order_cancel()`
+• El tool `request_order_cancel()` maneja automáticamente timeouts y validaciones
 
 UBICACIONES:
 """
@@ -982,6 +1035,29 @@ UBICACIONES:
             except Exception:
                 return ""
     
+    def _limit_conversation_history(self, conversation_log: list) -> list:
+        """Limit conversation history to prevent token overflow in Talk LLM.
+        
+        Args:
+            conversation_log: Full conversation log
+            
+        Returns:
+            Limited conversation log with most recent messages
+        """
+        if not conversation_log:
+            return []
+        
+        max_messages = self.TALK_LLM_MAX_CONVERSATION_MESSAGES
+        
+        # Take the most recent messages, but ensure we have at least some context
+        limited_log = conversation_log[-max_messages:] if len(conversation_log) > max_messages else conversation_log
+        
+        # Log the truncation for debugging
+        if len(conversation_log) > max_messages:
+            print(f"🗣️ TALK LLM | Truncated conversation history: {len(conversation_log)} → {len(limited_log)} messages (limit: {max_messages})")
+        
+        return limited_log
+
     def _fetch_past_orders(self) -> str:
         """Fetches past orders for the current phone/business from the Admin API.
         Returns a concise string summary for the Logic LLM.
@@ -1367,9 +1443,10 @@ Si las acciones muestran errores pero las instrucciones son optimistas:
         actions_str = "\n".join(actions_summary)
 
         # We frame the input as a clear command to the LLM.
+        # Use limited conversation history (already limited by caller)
         prompt_for_talk_llm = f"""
 [HISTORIAL DE CONVERSACIÓN RECIENTE]
-{json.dumps(conversation_history[-6:], indent=2)}
+{json.dumps(conversation_history, indent=2)}
 
 [ACCIONES EJECUTADAS Y SUS RESULTADOS]
 {actions_str}
@@ -2703,11 +2780,25 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 self._record_tool_call("request_order_status_update", result)
                 return result
 
-            # Placeholder: pretend we queried backend and got a status string
-            simulated_status = self.call_state.last_order_status or "pending"
+            # Get the current order status
+            current_status = self.call_state.last_order_status or "pending"
+            
+            # Map status to user-friendly message (matching WhatsApp backend statuses)
+            status_messages = {
+                "accept": "✅ Confirmada y en preparación",
+                "deny": "❌ Rechazada por el restaurante",
+                "ready": "🚀 Lista para recoger",
+                "sent": "🚚 Enviada para entrega",
+                "delivered": "✅ Entregada exitosamente",
+                "cancelled": "❌ Cancelada"
+            }
+            
+            status_message = status_messages.get(current_status, f"Estado: {current_status}")
+            
+            # Add to order status history
             self.call_state.order_status_history.append({
                 "order_id": self.call_state.last_order_id,
-                "status": simulated_status,
+                "status": current_status,
                 "timestamp": datetime.now().isoformat()
             })
 
@@ -2715,10 +2806,20 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             self.call_state.conversation_log.append({
                 "timestamp": datetime.now().isoformat(),
                 "speaker": "system",
-                "message": f"[Order Status Check] {self.call_state.last_order_id}: {simulated_status}"
+                "message": f"[Order Status Check] {self.call_state.last_order_id}: {current_status}"
             })
 
-            result = f"Estado actual de tu orden {self.call_state.last_order_id}: {simulated_status}."
+            result = f"📋 Estado de tu orden #{self.call_state.last_order_id}:\n\n{status_message}"
+            
+            # Add estimated time if available
+            if current_status == "accept":
+                result += "\n\n⏰ Tu orden estará lista en unos momentos"
+            elif current_status == "ready":
+                result += "\n\n🚀 ¡Tu pedido está listo para recoger!"
+            elif current_status == "sent":
+                result += "\n\n🚚 Tu pedido está en camino"
+            elif current_status == "delivered":
+                result += "\n\n✅ Pedido entregado exitosamente"
             self._record_tool_call("request_order_status_update", result)
             return result
 
@@ -2731,73 +2832,111 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 self._record_tool_call("request_order_cancel", result)
                 return result
 
-            # Base URL for orders backend (same base used for crear órdenes)
-            base_url = (
-                os.getenv("WANSOFT_BACKEND_URL")
-                or os.getenv("ORDERS_BACKEND_URL")
-                or os.getenv("ORDER_BACKEND_URL")
-                or os.getenv("WHATSAPP_BACKEND_URL")
-            )
+        # Check cancellation timeout
+        max_cancellation_minutes = self.restaurant_config.get("max_cancellation_minutes", 30)
+        
+        # Get the timestamp when the order was confirmed
+        order_placed_time = getattr(self.call_state, 'last_order_confirmed_at', None)
 
-            if not base_url:
-                result = "Error: No hay endpoint configurado para cancelar órdenes (WANSOFT_BACKEND_URL)."
-                self._record_tool_call("request_order_cancel", result)
-                return result
-
-            url = f"{base_url.rstrip('/')}/cancelar-orden-wansoft"
-            business_id = os.getenv("WANSOFT_BUSINESS_ID")
-            payload = {
-                "business_id": business_id,
-                "order_id": self.call_state.last_order_id,
-                "customer_phone": self.call_state.user_phone or "",
-                "send_whatsapp": False,
-            }
-
+        # Fallback to searching in history if the new field isn't there
+        if not order_placed_time:
+            for status_entry in self.call_state.order_status_history:
+                if status_entry.get("order_id") == self.call_state.last_order_id and status_entry.get("status") == "accept":
+                    order_placed_time = status_entry.get("timestamp")
+                    break
+        
+        if order_placed_time:
             try:
-                async with httpx.AsyncClient() as client:
-                    resp = await client.post(url, json=payload, timeout=15.0)
-                    ok = 200 <= resp.status_code < 300
-                    # Best-effort parse
-                    status_text = None
-                    try:
-                        data = resp.json()
-                        if isinstance(data, dict):
-                            status_text = (
-                                data.get("status")
-                                or data.get("message")
-                                or data.get("detail")
-                            )
-                    except Exception:
-                        pass
+                order_time_utc = None
+                if isinstance(order_placed_time, str):
+                    # Assumes ISO string is in UTC or has timezone info
+                    dt = datetime.fromisoformat(order_placed_time.replace('Z', '+00:00'))
+                    order_time_utc = dt.astimezone(pytz.utc)
+                elif isinstance(order_placed_time, (int, float)):
+                    order_time_utc = datetime.fromtimestamp(order_placed_time, tz=pytz.utc)
 
-                    if ok:
-                        # Mark as cancel requested
-                        self.call_state.last_order_status = "to_cancel"
-                        self.call_state.order_status_history.append({
-                            "order_id": self.call_state.last_order_id,
-                            "status": "to_cancel",
-                            "timestamp": datetime.now().isoformat()
-                        })
-                        self.call_state.conversation_log.append({
-                            "timestamp": datetime.now().isoformat(),
-                            "speaker": "system",
-                            "message": f"[Order Cancellation Requested] {self.call_state.last_order_id}"
-                        })
+                if order_time_utc:
+                    current_time_utc = datetime.now(pytz.utc)
+                    time_diff = current_time_utc - order_time_utc
+                    minutes_since_order = time_diff.total_seconds() / 60
 
-                        msg_detail = f" ({status_text})" if status_text else ""
-                        result = f"Cancelación solicitada para la orden {self.call_state.last_order_id}.{msg_detail}"
+                    print(f"[CANCELLATION TIMEOUT] Order placed (UTC): {order_time_utc}, Current (UTC): {current_time_utc}, Diff: {minutes_since_order:.1f} minutes, Max: {max_cancellation_minutes}")
+
+                    if minutes_since_order > max_cancellation_minutes:
+                        result = f"❌ No se puede cancelar la orden {self.call_state.last_order_id}. Han pasado {minutes_since_order:.0f} minutos desde que se colocó la orden, y solo se pueden cancelar órdenes dentro de los primeros {max_cancellation_minutes} minutos. La orden ya está siendo preparada en la cocina."
                         self._record_tool_call("request_order_cancel", result)
                         return result
+                else:
+                    print(f"[CANCELLATION TIMEOUT] Could not determine order placed time from value: {order_placed_time}")
+            except Exception as e:
+                print(f"[CANCELLATION TIMEOUT] Error parsing time: {e}")
+                # Continue with cancellation if we can't parse the time
 
-                    error_msg = status_text or f"HTTP {resp.status_code}"
-                    result = f"Error al solicitar cancelación: {error_msg}"
+        # Base URL for orders backend (same base used for crear órdenes)
+        base_url = WANSOFT_BACKEND_URL
+
+        if not base_url:
+            result = "Error: No hay endpoint configurado para cancelar órdenes (WANSOFT_BACKEND_URL)."
+            self._record_tool_call("request_order_cancel", result)
+            return result
+
+        url = f"{base_url.rstrip('/')}/cancelar-orden-wansoft/"
+        business_id = os.getenv("TODOEMPANADAS_WANSOFT_BUSINESS_ID", "7a993b817eab405c9233eeb86047a077")
+        payload = {
+            "business_id": business_id,
+            "order_id": self.call_state.last_order_id,
+            "customer_phone": self.call_state.user_phone or "",
+            "send_whatsapp": False,
+        }
+
+        try:
+            async with httpx.AsyncClient() as client:
+                resp = await client.post(url, json=payload, timeout=15.0)
+                ok = 200 <= resp.status_code < 300
+                # Best-effort parse
+                status_text = None
+                try:
+                    data = resp.json()
+                    if isinstance(data, dict):
+                        status_text = (
+                            data.get("status")
+                            or data.get("message")
+                            or data.get("detail")
+                        )
+                except Exception:
+                    pass
+
+                if ok:
+                    # Log the full response for debugging
+                    print(f"[WANSOFT CANCEL RESPONSE] Full response: {json.dumps(data, indent=2, ensure_ascii=False)}")
+                    
+                    # Mark as cancel requested
+                    self.call_state.last_order_status = "cancelled"
+                    self.call_state.order_status_history.append({
+                        "order_id": self.call_state.last_order_id,
+                        "status": "cancelled",
+                        "timestamp": datetime.now().isoformat()
+                    })
+                    self.call_state.conversation_log.append({
+                        "timestamp": datetime.now().isoformat(),
+                        "speaker": "system",
+                        "message": f"[Order Cancelled] {self.call_state.last_order_id}"
+                    })
+
+                    msg_detail = f" ({status_text})" if status_text else ""
+                    result = f"✅ Tu orden {self.call_state.last_order_id} ha sido cancelada exitosamente.{msg_detail} No recibirás ninguna confirmación adicional."
                     self._record_tool_call("request_order_cancel", result)
                     return result
 
-            except Exception as e:
-                result = f"Error técnico al cancelar: {e}"
+                error_msg = status_text or f"HTTP {resp.status_code}"
+                result = f"Error al solicitar cancelación: {error_msg}"
                 self._record_tool_call("request_order_cancel", result)
                 return result
+
+        except Exception as e:
+            result = f"Error técnico al cancelar: {e}"
+            self._record_tool_call("request_order_cancel", result)
+            return result
 
     async def finalize_order(self, validated_order: dict) -> str:
         """
@@ -2831,11 +2970,11 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 # Mark order as confirmed in POS and store ID for future status/cancel tools
                 self.call_state.order_confirmed_in_pos = True
                 self.call_state.last_order_id = order_id
-                self.call_state.last_order_status = "confirmed"
+                self.call_state.last_order_status = "accept"
                 if hasattr(self.call_state, "order_status_history"):
                     self.call_state.order_status_history.append({
                         "order_id": order_id,
-                        "status": "confirmed",
+                        "status": "accept",
                         "timestamp": datetime.now().isoformat()
                     })
 
@@ -2850,12 +2989,23 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 result = f"Success: Order finalized with ID {order_id}."
                 self._record_tool_call("finalize_order", result)
 
+                # Get user name for personalized message
+                user_name = self.call_state.user_name or "Cliente"
+                restaurant_name = self.restaurant_config.get('name', 'Todo Empanadas') if self.restaurant_config else 'Todo Empanadas'
+                
                 final_msg = (
                     f"🚀 ¡Tu orden ha sido confirmada y enviada a la cocina!\n\n"
-                    f"📋 Número de orden: {order_id}\n"
-                    f"📍 Puedes seguir tu pedido aquí: {tracking_url}\n\n"
-                    f"¡Gracias por elegir {self.restaurant_config['name'] if self.restaurant_config else 'Rocket Pizza'}! 🍕"
+                    f"👤 Tu orden está a nombre de: **{user_name}**\n"
+                    f"📋 Número de orden: **{order_id}**\n"
                 )
+                
+                # Add tracking URL if available
+                if tracking_url:
+                    final_msg += f"📍 Puedes seguir tu pedido aquí: {tracking_url}\n\n"
+                else:
+                    final_msg += "\n"
+                
+                final_msg += f"¡Gracias por elegir {restaurant_name}! 🥟"
                 return final_msg
             else:
                 error = pos_result.get("error", "Unknown POS error")
@@ -2879,16 +3029,11 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             return "0"
 
     async def _send_order_to_wansoft(self, validated_order: Dict[str, Any]) -> Dict[str, Any]:
-        base_url = (
-            os.getenv("WANSOFT_BACKEND_URL")
-            or os.getenv("ORDERS_BACKEND_URL")
-            or os.getenv("ORDER_BACKEND_URL")
-            or os.getenv("WHATSAPP_BACKEND_URL")
-        )
+        base_url = WANSOFT_BACKEND_URL
         if not base_url:
             return {"success": False, "error": "WANSOFT_BACKEND_URL not set"}
 
-        business_id = os.getenv("WANSOFT_BUSINESS_ID")
+        business_id = os.getenv("TODOEMPANADAS_WANSOFT_BUSINESS_ID", "7a993b817eab405c9233eeb86047a077")
 
         # Build agent_order
         items_payload: List[Dict[str, Any]] = []
@@ -2927,7 +3072,7 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
             "agent_order": agent_order,
         }
 
-        url = f"{base_url.rstrip('/')}/crear-orden-wansoft"
+        url = f"{base_url.rstrip('/')}/crear-orden-wansoft/"
         try:
             async with httpx.AsyncClient() as client:
                 resp = await client.post(url, json=payload, timeout=20.0)
@@ -2938,10 +3083,26 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                 except Exception:
                     pass
                 if ok:
-                    # Try to extract order_id
+                    # Log the full response for debugging
+                    print(f"[WANSOFT RESPONSE] Full response: {json.dumps(data, indent=2, ensure_ascii=False)}")
+                    
+                    # Try to extract order_id from the new response format
                     order_id = None
                     if isinstance(data, dict):
-                        order_id = data.get("order_id") or data.get("id") or data.get("uid")
+                        # Try multiple possible locations for order_id
+                        order_id = (
+                            data.get("agent_order_id") or  # New format
+                            data.get("order_id") or        # Fallback
+                            data.get("id") or              # Fallback
+                            data.get("uid")                # Fallback
+                        )
+                        
+                        # Also try to get from aws_result if available
+                        if not order_id and "aws_result" in data:
+                            aws_result = data.get("aws_result", {})
+                            order_id = aws_result.get("order_id")
+                    
+                    print(f"[WANSOFT RESPONSE] Extracted order_id: {order_id}")
                     return {"success": True, "order_id": order_id, "tracking_url": None}
                 return {"success": False, "error": f"HTTP {resp.status_code} - {data}"}
         except Exception as e:
@@ -2956,10 +3117,16 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
         self.call_state.conversation_log.append({"timestamp": datetime.now().isoformat(), "speaker": "user", "message": message})
         print(f"💬 USER INPUT | {message}")
 
-        # Check if the restaurant is open
+        # Check if the restaurant is open and agent is active
         is_open, hours_str = is_restaurant_open(self.restaurant_config)
-        #if not is_open:
-        #    return f"Hola 😊 Por ahora {self.restaurant_config['name']} está cerrado. Nuestro horario de atención es:\n\n{hours_str}"
+        agent_on_service = self.restaurant_config.get("agent_on_service", True)
+        
+        # Agent is only active if manually on AND store is open
+        if not agent_on_service:
+            return f"El WhatsApp de {self.restaurant_config['name']} por el momento está inactivo, gracias por su preferencia 😇"
+        
+        if not is_open:
+            return f"Hola 😇, por ahora el WhatsApp de{self.restaurant_config['name']} está inactivo. Nuestro horario de atención es:\n\n{hours_str}"
 
         # =================================================================
         # STAGE 1: LOGIC & ACTION
@@ -3435,14 +3602,19 @@ Basado en el historial y el resultado de las acciones, comunica al usuario las a
                     f"Basado en el historial y el resultado de las acciones, comunica al usuario las acciones y estado actual."
                 )
 
+                # Limit conversation history for Talk LLM to prevent token overflow
+                limited_conversation_log = self._limit_conversation_history(self.call_state.conversation_log)
+                
                 talk_input = TalkInput(
                     instruction=prompt_for_talk_llm,
                     executed_actions=actions_serialized,
-                    conversation_log=json.dumps(self.call_state.conversation_log, ensure_ascii=False),
+                    conversation_log=json.dumps(limited_conversation_log, ensure_ascii=False),
                 )
                 final_bot_response = b.GenerateResponse(input=talk_input)
             else:
-                final_bot_response = await self._generate_natural_response(briefing, self.call_state.conversation_log)
+                # Limit conversation history for Talk LLM to prevent token overflow
+                limited_conversation_log = self._limit_conversation_history(self.call_state.conversation_log)
+                final_bot_response = await self._generate_natural_response(briefing, limited_conversation_log)
 
             # 2B: Log and return the final response
             self.call_state.conversation_log.append({"timestamp": datetime.now().isoformat(), "speaker": "assistant", "message": final_bot_response})
@@ -3480,7 +3652,7 @@ class MultiRestaurantConversationManager:
         persistence_path: str = "/data/whatsapp_multi_sessions.json",
     ):
         self.client = genai.Client(api_key=google_api_key)
-        self.gemini_model = "gemini-2.5-flash"
+        self.gemini_model = "gemini-2.5-flash-preview-05-20"
 
         self.persistence_path = persistence_path
         self.sessions: Dict[str, Dict[str, Any]] = self._load_sessions()

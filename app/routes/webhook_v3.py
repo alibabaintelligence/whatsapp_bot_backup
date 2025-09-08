@@ -11,10 +11,13 @@ import httpx
 from typing import Optional
 import time
 import hashlib
+import re
+from datetime import datetime
 
 from app.services.restaurant_manager import get_restaurant_manager
-from app.services.whatsapp_agent_v3 import MultiRestaurantConversationManager
+from app.services.whatsapp_agent_v3 import MultiRestaurantConversationManager, is_restaurant_open
 from app.services.admin_portal import send_msg_to_admin_portal
+from app.utils.phone_utils import normalize_phone_number
 
 # Router configuration
 router = APIRouter(prefix="/webhook", tags=["webhook"])
@@ -58,6 +61,28 @@ def mark_message_processed(message_id: str):
 
 print(f"🚀 Multi-Restaurant Webhook V3 initialized")
 print(f"📱 Configured restaurants: {', '.join(restaurant_manager.get_restaurant_names())}")
+
+
+def normalize_phone_for_session_key(phone: str) -> str:
+    """
+    Normalize phone number to consistent E.164 format for session keys.
+    This ensures all phone numbers (with or without +, with or without spaces, 
+    with or without the mobile prefix '1' in Mexican numbers) are standardized.
+    
+    Args:
+        phone: Phone number in any format (e.g., "+52 1 834 287 0544", "528342870544")
+    
+    Returns:
+        Normalized phone number in E.164 format (e.g., "+528342870544")
+    """
+    # Use the reliable phone utility
+    normalized = normalize_phone_number(phone)
+    if normalized:
+        print(f"📱 Phone normalization: {phone} → {normalized}")
+        return normalized
+    else:
+        print(f"⚠️ Phone normalization failed for {phone}, using original")
+        return phone
 
 
 def get_phone_number_id_from_webhook(webhook_data: dict) -> Optional[str]:
@@ -163,10 +188,10 @@ async def handle_webhook(request: Request):
                     for message in messages:
                         await process_incoming_message(message, phone_number_id)
                     
-                    # Process message statuses
-                    statuses = value.get("statuses", [])
-                    for status in statuses:
-                        await process_message_status(status, phone_number_id)
+                    # # Process message statuses
+                    # statuses = value.get("statuses", [])
+                    # for status in statuses:
+                    #     await process_message_status(status, phone_number_id)
         
         return JSONResponse({"status": "success"})
         
@@ -210,6 +235,9 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
         restaurant = restaurant_manager.get_restaurant_by_phone_id(phone_number_id)
         restaurant_name = restaurant['name'] if restaurant else 'Unknown'
         
+        # Normalize phone number for consistent session management (do this early)
+        normalized_phone = normalize_phone_for_session_key(customer_phone)
+        
         # Send read receipt and typing indicator
         if not just_return:
             try:
@@ -225,7 +253,7 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
 
         asyncio.create_task(send_msg_to_admin_portal(
             phone_number_id=phone_number_id,
-            customer_phone_number=customer_phone,
+            customer_phone_number=normalized_phone,
             msg_inception="customer",
             msg_text=message_body
         ))
@@ -233,7 +261,7 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
         # Process text and location messages
         if message_type == "text":            
             if not message_body:
-                print(f"⚠️ {customer_phone} → {restaurant_name}: empty message")
+                print(f"⚠️ {normalized_phone} → {restaurant_name}: empty message")
                 return
 
         elif message_type == "location":
@@ -245,14 +273,14 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
             name = location_data.get("name", "")
             
             if not latitude or not longitude:
-                print(f"⚠️ {customer_phone} → {restaurant_name}: location missing coordinates")
+                print(f"⚠️ {normalized_phone} → {restaurant_name}: location missing coordinates")
                 error_response = "No pude obtener las coordenadas de tu ubicación. ¿Podrías enviarla de nuevo? 📍"
 
-                log_body: str = f"""Failure: {customer_phone} → {restaurant_name}: location missing coordinates\n\n{json.dumps(message)}"""
+                log_body: str = f"""Failure: {normalized_phone} → {restaurant_name}: location missing coordinates\n\n{json.dumps(message)}"""
 
                 asyncio.create_task(send_msg_to_admin_portal(
                     phone_number_id=phone_number_id,
-                    customer_phone_number=customer_phone,
+                    customer_phone_number=normalized_phone,
                     msg_inception="ai",
                     msg_text=error_response,
                     logs=[
@@ -265,7 +293,7 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
                 ))
 
                 if not just_return:
-                    await send_whatsapp_message(phone_number_id, customer_phone, error_response)
+                    await send_whatsapp_message(phone_number_id, normalized_phone, error_response)
                     return
                 else:
                     return error_response
@@ -279,18 +307,18 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
             location_parts.append(f"📐 {latitude}, {longitude}")
             
             message_body = f"[UBICACIÓN] {' | '.join(location_parts)}"
-            print(f"📍 {customer_phone} → {restaurant_name}: location shared - {latitude}, {longitude}")
+            print(f"📍 {normalized_phone} → {restaurant_name}: location shared - {latitude}, {longitude}")
             
         else:
-            print(f"⚠️ {customer_phone} → {restaurant_name}: unsupported type '{message_type}'")
+            print(f"⚠️ {normalized_phone} → {restaurant_name}: unsupported type '{message_type}'")
             
             unsupported_response = f"Hola! 😊 Solo puedo procesar mensajes de texto y ubicaciones. ¿Podrías escribir tu pedido o enviar tu ubicación? 📍"
 
-            log_body: str = f"""Failure: {customer_phone} → {restaurant_name}: unsupported type '{message_type}'\n\n{json.dumps(message)}"""
+            log_body: str = f"""Failure: {normalized_phone} → {restaurant_name}: unsupported type '{message_type}'\n\n{json.dumps(message)}"""
 
             asyncio.create_task(send_msg_to_admin_portal(
                 phone_number_id=phone_number_id,
-                customer_phone_number=customer_phone,
+                customer_phone_number=normalized_phone,
                 msg_inception="ai",
                 msg_text=unsupported_response,
                 logs=[
@@ -303,14 +331,14 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
             ))
 
             if not just_return:
-                await send_whatsapp_message(phone_number_id, customer_phone, unsupported_response)
+                await send_whatsapp_message(phone_number_id, normalized_phone, unsupported_response)
                 return
             else:
                 return unsupported_response
 
         # Get or create agent session for this customer and restaurant
         agent = await conversation_manager.get_or_create_session(
-            customer_phone, phone_number_id
+            normalized_phone, phone_number_id
         )
 
         agent.with_logs = True
@@ -319,30 +347,30 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
         bot_response = await agent.process_message(message_body)
 
         # Save session state
-        await conversation_manager.save_session(customer_phone, phone_number_id, agent)
+        await conversation_manager.save_session(normalized_phone, phone_number_id, agent)
 
         # Send response
         if bot_response:
             asyncio.create_task(send_msg_to_admin_portal(
                 phone_number_id=phone_number_id,
-                customer_phone_number=customer_phone,
+                customer_phone_number=normalized_phone,
                 msg_inception="ai",
                 msg_text=bot_response,
                 logs=agent.admin_portal_logs
             ))
 
             if not just_return:
-                await send_whatsapp_message(phone_number_id, customer_phone, bot_response)
+                await send_whatsapp_message(phone_number_id, normalized_phone, bot_response)
             else:
                 return bot_response
         else:
             # Fallback if processor fails
             fallback_response = f"Disculpa, tengo problemas técnicos en {restaurant_name}. ¿Podrías intentar de nuevo? 🤖"
-            log_body: str = f"""Failure: {restaurant_name} → {customer_phone}"""
+            log_body: str = f"""Failure: {restaurant_name} → {normalized_phone}"""
 
             asyncio.create_task(send_msg_to_admin_portal(
                 phone_number_id=phone_number_id,
-                customer_phone_number=customer_phone,
+                customer_phone_number=normalized_phone,
                 msg_inception="ai",
                 msg_text=fallback_response,
                 logs=[
@@ -355,8 +383,8 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
             ))
 
             if not just_return:
-                await send_whatsapp_message(phone_number_id, customer_phone, fallback_response)
-                print(f"⚠️ {restaurant_name} → {customer_phone}: [FALLBACK]")
+                await send_whatsapp_message(phone_number_id, normalized_phone, fallback_response)
+                print(f"⚠️ {restaurant_name} → {normalized_phone}: [FALLBACK]")
             else:
                 return fallback_response
         
@@ -366,13 +394,13 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
         # Send error response to customer
         error_response = "Disculpa, ocurrió un error procesando tu mensaje. Se reportó el error al equipo de soporte. 😅"
         try:
-            if customer_phone and phone_number_id:
+            if normalized_phone and phone_number_id:
 
                 log_body: str = f"""Failure: {e}"""
 
                 asyncio.create_task(send_msg_to_admin_portal(
                     phone_number_id=phone_number_id,
-                    customer_phone_number=customer_phone,
+                    customer_phone_number=normalized_phone,
                     msg_inception="ai",
                     msg_text=error_response,
                     logs=[
@@ -385,24 +413,11 @@ async def process_incoming_message(message: dict, phone_number_id: str, just_ret
                 ))
 
                 if not just_return:
-                    await send_whatsapp_message(phone_number_id, customer_phone, error_response)
+                    await send_whatsapp_message(phone_number_id, normalized_phone, error_response)
                 else:
                     return error_response
         except:
             pass
-
-
-async def process_message_status(status: dict, phone_number_id: str):
-    """Process message status updates"""
-    status_type = status.get("status")
-    recipient_id = status.get("recipient_id")
-    message_id = status.get("id")
-    timestamp = status.get("timestamp")
-    
-    restaurant = restaurant_manager.get_restaurant_by_phone_id(phone_number_id)
-    restaurant_name = restaurant['name'] if restaurant else phone_number_id
-    
-    # print(f"📊 Message {message_id} status: {status_type} for {recipient_id} at {restaurant_name}")
 
 
 @router.post("/orders/status")
@@ -414,7 +429,7 @@ async def post_order_status(request: Request):
       "phone_number_id": "<whatsapp business phone id>",
       "phone_number": "<customer phone>",
       "order_id": "<external order id>",
-      "new_status": "confirmed|to_cancel|rejected|accepted|pending",
+      "new_status": "accept|deny|ready|sent|delivered|cancelled",
       "meta": { ... } // optional
     }
     """
@@ -432,13 +447,31 @@ async def post_order_status(request: Request):
         if not restaurant_manager.is_valid_phone_number_id(phone_number_id):
             raise HTTPException(status_code=404, detail="Unknown restaurant phone_number_id")
 
+        # Normalize phone number for consistent session management
+        normalized_phone = normalize_phone_for_session_key(phone_number)
+        
+        # Log what we're processing
+        print(f"📊 ORDER STATUS UPDATE: {phone_number_id} → {normalized_phone}")
+        print(f"   Order ID: {order_id}")
+        print(f"   New Status: {new_status}")
+        print(f"   Meta: {meta}")
+        
         # Ensure session exists and load agent/call_state
-        agent = await conversation_manager.get_or_create_session(phone_number, phone_number_id)
+        agent = await conversation_manager.get_or_create_session(normalized_phone, phone_number_id)
         cs = agent.call_state
+        
+        # Log current session state
+        print(f"📋 SESSION STATE BEFORE UPDATE:")
+        print(f"   last_order_id: {getattr(cs, 'last_order_id', 'None')}")
+        print(f"   last_order_status: {getattr(cs, 'last_order_status', 'None')}")
+        print(f"   conversation_log entries: {len(cs.conversation_log)}")
 
         # Update order status context on the session
         cs.last_order_id = order_id
         cs.last_order_status = new_status
+        if new_status == 'accept':
+            cs.last_order_confirmed_at = time.time()
+            
         if not hasattr(cs, "order_status_history") or cs.order_status_history is None:
             cs.order_status_history = []
         cs.order_status_history.append({
@@ -455,7 +488,12 @@ async def post_order_status(request: Request):
             "message": f"[Order Status] {order_id}: {new_status}",
         })
 
-        await conversation_manager.save_session(phone_number, phone_number_id, agent)
+        await conversation_manager.save_session(normalized_phone, phone_number_id, agent)
+        
+        # Log what was saved
+        print(f"✅ ORDER STATUS SAVED: {order_id} → {new_status} for {normalized_phone}")
+        print(f"   Session updated with last_order_id: {cs.last_order_id}")
+        print(f"   Session updated with last_order_status: {cs.last_order_status}")
 
         return {"status": "success", "recorded": True}
     except HTTPException:
@@ -491,7 +529,16 @@ async def post_outbound_message(request: Request):
         if not restaurant_manager.is_valid_phone_number_id(phone_number_id):
             raise HTTPException(status_code=404, detail="Unknown restaurant phone_number_id")
 
-        agent = await conversation_manager.get_or_create_session(phone_number, phone_number_id)
+        # Normalize phone number for consistent session management
+        normalized_phone = normalize_phone_for_session_key(phone_number)
+        
+        # Log what we're processing
+        print(f"📤 OUTBOUND MESSAGE LOG: {phone_number_id} → {normalized_phone}")
+        print(f"   Purpose: {purpose}")
+        print(f"   Message: {message_text[:100]}{'...' if len(message_text) > 100 else ''}")
+        print(f"   Meta: {meta}")
+        
+        agent = await conversation_manager.get_or_create_session(normalized_phone, phone_number_id)
         cs = agent.call_state
 
         # Track in conversation context
@@ -510,7 +557,12 @@ async def post_outbound_message(request: Request):
             "timestamp": time.time()
         })
 
-        await conversation_manager.save_session(phone_number, phone_number_id, agent)
+        await conversation_manager.save_session(normalized_phone, phone_number_id, agent)
+        
+        # Log what was saved
+        print(f"✅ OUTBOUND MESSAGE SAVED: {purpose} for {normalized_phone}")
+        print(f"   Message logged to conversation_log (length: {len(cs.conversation_log)})")
+        print(f"   Outbound messages tracked (length: {len(cs.outbound_messages)})")
 
         return {"status": "success", "logged": True}
     except HTTPException:
@@ -615,22 +667,25 @@ async def test_restaurant(
         
         restaurant = restaurant_manager.get_restaurant_by_phone_id(phone_number_id)
         
+        # Normalize phone number for consistent session management
+        normalized_phone = normalize_phone_for_session_key(customer_phone)
+        
         # Get or create agent session
         agent = await conversation_manager.get_or_create_session(
-            customer_phone, phone_number_id
+            normalized_phone, phone_number_id
         )
         
         # Process test message
         response = await agent.process_message(message)
         
         # Save session
-        await conversation_manager.save_session(customer_phone, phone_number_id, agent)
+        await conversation_manager.save_session(normalized_phone, phone_number_id, agent)
         
         return {
             "status": "success",
             "restaurant": restaurant['name'] if restaurant else "Unknown",
             "phone_number_id": phone_number_id,
-            "customer_phone": customer_phone,
+            "customer_phone": normalized_phone,
             "message": message,
             "response": response
         }
@@ -970,6 +1025,423 @@ async def delete_specific_conversation_by_restaurant(restaurant_id: str, phone_n
             "phone_number": phone_number,
             "deleted_session": session_key
         }
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@router.get("/test-phone-normalization")
+async def test_phone_normalization():
+    """Test endpoint to demonstrate phone number normalization"""
+    
+    test_numbers = [
+        "+52 834 287 0544",      # Real Mexican mobile
+        "52 834 287 0544",       # With country code
+        "52-834-287-0544",       # With dashes
+        "(52) 834 287 0544",     # With parentheses
+        "528342870544",          # Compact format
+        528342870544,            # Integer format
+        "834 287 0544",          # Mexican mobile (assumes +52)
+        "811 605 6082",          # Another Mexican mobile
+        "+52 1 834 287 0544",    # With "1" after country code (should remove)
+        "52 1 834 287 0544",     # With "1" after country code (should remove)
+        "+1 650-253-0000",       # US Google HQ
+        "1 650 253 0000",        # US with country code
+        "+44 20 7031 3000",      # UK London number
+        "44 20 7031 3000",       # UK with country code
+    ]
+    
+    results = []
+    for phone in test_numbers:
+        # Also test our session key normalization
+        session_key = normalize_phone_for_session_key(phone)
+        
+        results.append({
+            "original": phone,
+            "session_key": session_key,
+        })
+    
+    return {
+        "status": "success",
+        "message": "Phone normalization test results using reliable utility",
+        "results": results
+    }
+
+
+@router.get("/test-baml-logging")
+async def test_baml_logging():
+    """Test endpoint to verify BAML logging configuration"""
+    try:
+        # Check environment variables
+        baml_log = os.getenv("BAML_LOG", "NOT_SET")
+        baml_json = os.getenv("BAML_LOG_JSON_MODE", "NOT_SET")
+        baml_max_length = os.getenv("BAML_LOG_MAX_CHUNK_LENGTH", "NOT_SET")
+        
+        # Try to import BAML config
+        baml_config_available = False
+        baml_py_available = False
+        
+        try:
+            from baml_client.config import set_log_level, get_log_level
+            current_level = get_log_level()
+            baml_config_available = True
+        except ImportError:
+            pass
+            
+        try:
+            from baml_py.logging import get_log_level as baml_get_log_level
+            baml_py_available = True
+        except ImportError:
+            pass
+        
+        return {
+            "status": "success",
+            "message": "BAML logging configuration status",
+            "environment_variables": {
+                "BAML_LOG": baml_log,
+                "BAML_LOG_JSON_MODE": baml_json,
+                "BAML_LOG_MAX_CHUNK_LENGTH": baml_max_length
+            },
+            "baml_client_config": {
+                "available": baml_config_available,
+                "current_level": current_level if baml_config_available else "N/A"
+            },
+            "baml_py_logging": {
+                "available": baml_py_available
+            }
+        }
+        
+    except Exception as e:
+        return {
+            "status": "error",
+            "message": f"Error testing BAML logging: {str(e)}"
+        }
+
+
+# ============================================================================
+# AGENT MANAGEMENT ENDPOINTS
+# ============================================================================
+
+@router.get("/restaurants/{restaurant_id}/status")
+async def get_restaurant_agent_status(restaurant_id: str):
+    """Get current agent status for a specific restaurant"""
+    try:
+        restaurant = restaurant_manager.get_restaurant_by_id(restaurant_id)
+        if not restaurant:
+            print(f"Restaurant '{restaurant_id}' not found!!!!!")
+            raise HTTPException(status_code=408, detail=f"Restaurant '{restaurant_id}' not found")
+        
+        # Check if restaurant is open based on current time and schedule
+        is_open, hours_str = is_restaurant_open(restaurant)
+        
+        # Get agent on/off status
+        agent_on_service = restaurant.get("agent_on_service", True)
+        
+        # Final agent status: only active if manually on AND store is open
+        agent_is_active = agent_on_service and is_open
+        
+        return {
+            "restaurant_id": restaurant_id,
+            "restaurant_name": restaurant["name"],
+            "agent_on_service": agent_on_service,
+            "store_open": is_open,
+            "agent_is_active": agent_is_active,
+            "current_time": datetime.now().isoformat(),
+            "timezone": restaurant.get("timezone", "America/Mexico_City"),
+            "operating_hours": restaurant.get("operating_hours", {}),
+            "formatted_hours": hours_str
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@router.post("/restaurants/{restaurant_id}/agent-status")
+async def update_restaurant_agent_status(restaurant_id: str, request: Request):
+    """Update agent on/off status for a specific restaurant"""
+    try:
+        restaurant = restaurant_manager.get_restaurant_by_id(restaurant_id)
+        if not restaurant:
+            raise HTTPException(status_code=404, detail=f"Restaurant '{restaurant_id}' not found")
+        
+        payload = await request.json()
+        agent_on_service = payload.get("agent_on_service")
+        
+        if agent_on_service is None:
+            raise HTTPException(status_code=400, detail="Missing 'agent_on_service' field")
+        
+        if not isinstance(agent_on_service, bool):
+            raise HTTPException(status_code=400, detail="'agent_on_service' must be a boolean")
+        
+        # Log the change
+        old_status = restaurant.get("agent_on_service", True)
+        print(f"🤖 AGENT STATUS UPDATE: {restaurant['name']} ({restaurant_id})")
+        print(f"   Previous agent_on_service: {old_status}")
+        print(f"   New agent_on_service: {agent_on_service}")
+        print(f"   Change: {'ENABLED' if agent_on_service and not old_status else 'DISABLED' if not agent_on_service and old_status else 'NO CHANGE'}")
+        
+        # Update the restaurant configuration
+        restaurant["agent_on_service"] = agent_on_service
+        
+        # Save to the JSON file
+        restaurant_manager._save_restaurants()
+        print(f"   ✅ Configuration saved to file")
+        
+        # Check current status
+        is_open, _ = is_restaurant_open(restaurant)
+        agent_is_active = agent_on_service and is_open
+        print(f"   Current store_open: {is_open}")
+        print(f"   Final agent_is_active: {agent_is_active}")
+        
+        return {
+            "status": "success",
+            "message": f"Agent status updated for {restaurant['name']}",
+            "restaurant_id": restaurant_id,
+            "restaurant_name": restaurant["name"],
+            "agent_on_service": agent_on_service,
+            "store_open": is_open,
+            "agent_is_active": agent_is_active,
+            "updated_at": datetime.now().isoformat()
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@router.post("/restaurants/{restaurant_id}/schedule")
+async def update_restaurant_schedule(restaurant_id: str, request: Request):
+    """Update operating hours schedule for a specific restaurant"""
+    try:
+        restaurant = restaurant_manager.get_restaurant_by_id(restaurant_id)
+        if not restaurant:
+            raise HTTPException(status_code=404, detail=f"Restaurant '{restaurant_id}' not found")
+        
+        payload = await request.json()
+        timezone = payload.get("timezone")
+        schedule = payload.get("schedule")
+        
+        if not timezone:
+            raise HTTPException(status_code=400, detail="Missing 'timezone' field")
+        if not schedule:
+            raise HTTPException(status_code=400, detail="Missing 'schedule' field")
+        
+        # Validate schedule format
+        required_days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+        for day in required_days:
+            if day not in schedule:
+                raise HTTPException(status_code=400, detail=f"Missing schedule for {day}")
+            
+            day_schedule = schedule[day]
+            if day_schedule is not None:
+                if not isinstance(day_schedule, dict):
+                    raise HTTPException(status_code=400, detail=f"Invalid schedule format for {day}")
+                
+                start = day_schedule.get("start")
+                end = day_schedule.get("end")
+                
+                if start is not None and not isinstance(start, str):
+                    raise HTTPException(status_code=400, detail=f"Invalid start time format for {day}")
+                if end is not None and not isinstance(end, str):
+                    raise HTTPException(status_code=400, detail=f"Invalid end time format for {day}")
+                
+                # Validate time format (HH:MM)
+                if start and not re.match(r"^([01]?[0-9]|2[0-3]):[0-5][0-9]$", start):
+                    raise HTTPException(status_code=400, detail=f"Invalid start time format for {day}. Use HH:MM format")
+                if end and not re.match(r"^([01]?[0-9]|2[0-3]):[0-5][0-9]$", end):
+                    raise HTTPException(status_code=400, detail=f"Invalid end time format for {day}. Use HH:MM format")
+        
+        # Convert schedule format to match existing structure
+        operating_hours = {}
+        for day, day_schedule in schedule.items():
+            if day_schedule is None:
+                operating_hours[day] = {"open": None, "close": None}
+            else:
+                operating_hours[day] = {
+                    "open": day_schedule.get("start"),
+                    "close": day_schedule.get("end")
+                }
+        
+        # Log the changes
+        old_timezone = restaurant.get("timezone", "America/Mexico_City")
+        old_operating_hours = restaurant.get("operating_hours", {})
+        
+        print(f"📅 SCHEDULE UPDATE: {restaurant['name']} ({restaurant_id})")
+        print(f"   Previous timezone: {old_timezone}")
+        print(f"   New timezone: {timezone}")
+        print(f"   Timezone changed: {'YES' if old_timezone != timezone else 'NO'}")
+        
+        # Log schedule changes
+        schedule_changes = []
+        for day in required_days:
+            old_hours = old_operating_hours.get(day, {})
+            new_hours = operating_hours.get(day, {})
+            old_str = f"{old_hours.get('open', 'None')}-{old_hours.get('close', 'None')}"
+            new_str = f"{new_hours.get('open', 'None')}-{new_hours.get('close', 'None')}"
+            if old_str != new_str:
+                schedule_changes.append(f"{day}: {old_str} → {new_str}")
+        
+        if schedule_changes:
+            print(f"   Schedule changes:")
+            for change in schedule_changes:
+                print(f"     - {change}")
+        else:
+            print(f"   Schedule changes: NO CHANGES")
+        
+        # Update the restaurant configuration
+        restaurant["timezone"] = timezone
+        restaurant["operating_hours"] = operating_hours
+        
+        # Save to the JSON file
+        restaurant_manager._save_restaurants()
+        print(f"   ✅ Configuration saved to file")
+        
+        # Check current status after update
+        is_open, hours_str = is_restaurant_open(restaurant)
+        agent_on_service = restaurant.get("agent_on_service", True)
+        agent_is_active = agent_on_service and is_open
+        print(f"   Current store_open: {is_open}")
+        print(f"   Agent_on_service: {agent_on_service}")
+        print(f"   Final agent_is_active: {agent_is_active}")
+        
+        return {
+            "status": "success",
+            "message": f"Schedule updated for {restaurant['name']}",
+            "restaurant_id": restaurant_id,
+            "restaurant_name": restaurant["name"],
+            "timezone": timezone,
+            "operating_hours": operating_hours,
+            "agent_on_service": agent_on_service,
+            "store_open": is_open,
+            "agent_is_active": agent_is_active,
+            "updated_at": datetime.now().isoformat()
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@router.get("/restaurants/{restaurant_id}/schedule")
+async def get_restaurant_schedule(restaurant_id: str):
+    """Get current operating hours schedule and agent status for a specific restaurant"""
+    try:
+        restaurant = restaurant_manager.get_restaurant_by_id(restaurant_id)
+        if not restaurant:
+            raise HTTPException(status_code=404, detail=f"Restaurant '{restaurant_id}' not found")
+        
+        # Convert to the format expected by the API
+        operating_hours = restaurant.get("operating_hours", {})
+        schedule = {}
+        
+        for day, hours in operating_hours.items():
+            if hours.get("open") is None and hours.get("close") is None:
+                schedule[day] = None
+            else:
+                schedule[day] = {
+                    "start": hours.get("open"),
+                    "end": hours.get("close")
+                }
+        
+        # Get agent status information
+        is_open, hours_str = is_restaurant_open(restaurant)
+        agent_on_service = restaurant.get("agent_on_service", True)
+        agent_is_active = agent_on_service and is_open
+        
+        return {
+            "status": "success",
+            "restaurant_id": restaurant_id,
+            "restaurant_name": restaurant["name"],
+            "timezone": restaurant.get("timezone", "America/Mexico_City"),
+            "schedule": schedule,
+            "agent_on_service": agent_on_service,
+            "store_open": is_open,
+            "agent_is_active": agent_is_active,
+            "current_time": datetime.now().isoformat(),
+            "formatted_hours": hours_str
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+# ============================================================================
+# CANCELLATION TIMEOUT ENDPOINTS
+# ============================================================================
+
+@router.get("/restaurants/{restaurant_id}/cancellation-timeout")
+async def get_restaurant_cancellation_timeout(restaurant_id: str):
+    """Get current cancellation timeout for a restaurant"""
+    try:
+        restaurant = restaurant_manager.get_restaurant_by_id(restaurant_id)
+        if not restaurant:
+            raise HTTPException(status_code=404, detail=f"Restaurant '{restaurant_id}' not found")
+        
+        max_cancellation_minutes = restaurant.get("max_cancellation_minutes", 30)
+        
+        return {
+            "status": "success",
+            "restaurant_id": restaurant_id,
+            "restaurant_name": restaurant["name"],
+            "max_cancellation_minutes": max_cancellation_minutes,
+            "description": f"Orders can be cancelled within {max_cancellation_minutes} minutes of being placed"
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@router.post("/restaurants/{restaurant_id}/cancellation-timeout")
+async def update_restaurant_cancellation_timeout(restaurant_id: str, request: Request):
+    """Update cancellation timeout for a specific restaurant"""
+    try:
+        restaurant = restaurant_manager.get_restaurant_by_id(restaurant_id)
+        if not restaurant:
+            raise HTTPException(status_code=404, detail=f"Restaurant '{restaurant_id}' not found")
+        
+        payload = await request.json()
+        max_cancellation_minutes = payload.get("max_cancellation_minutes")
+        
+        if max_cancellation_minutes is None:
+            raise HTTPException(status_code=400, detail="Missing 'max_cancellation_minutes' field")
+        
+        if not isinstance(max_cancellation_minutes, int) or max_cancellation_minutes < 0:
+            raise HTTPException(status_code=400, detail="'max_cancellation_minutes' must be a positive integer")
+        
+        # Log the change
+        old_timeout = restaurant.get("max_cancellation_minutes", 30)
+        print(f"⏰ CANCELLATION TIMEOUT UPDATE: {restaurant['name']} ({restaurant_id})")
+        print(f"   Previous max_cancellation_minutes: {old_timeout}")
+        print(f"   New max_cancellation_minutes: {max_cancellation_minutes}")
+        print(f"   Change: {old_timeout} → {max_cancellation_minutes} minutes")
+        print(f"   Impact: Orders can now be cancelled within {max_cancellation_minutes} minutes of being placed")
+        
+        # Update the restaurant configuration
+        restaurant["max_cancellation_minutes"] = max_cancellation_minutes
+        
+        # Save to the JSON file
+        restaurant_manager._save_restaurants()
+        print(f"✅ Configuration saved to file")
+        
+        return {
+            "status": "success",
+            "message": f"Cancellation timeout updated for {restaurant['name']}",
+            "restaurant_id": restaurant_id,
+            "restaurant_name": restaurant["name"],
+            "max_cancellation_minutes": max_cancellation_minutes,
+            "description": f"Orders can now be cancelled within {max_cancellation_minutes} minutes of being placed",
+            "updated_at": datetime.now().isoformat()
+        }
+        
     except HTTPException:
         raise
     except Exception as e:

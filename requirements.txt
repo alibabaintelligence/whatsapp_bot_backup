@@ -18,3 +18,4 @@ google-genai
 
 pytz
 baml-py==0.205.0
+phonenumbers>=8.13.0
